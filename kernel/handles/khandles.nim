@@ -16,7 +16,7 @@ import ../../core/log
 import ../../drivers/pit
 import ../../arch/x86_64/cpu_primitives
 
-const WaitMax* = 8                  ## handles one wait can cover
+const WaitMax* = 32                 ## handles one wait can cover
 
 var
   gHs*: HandleSpace

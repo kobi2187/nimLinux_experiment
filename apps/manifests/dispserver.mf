@@ -1,0 +1,2 @@
+# dispserver: the file service of the dispatcher test
+grant serve-files

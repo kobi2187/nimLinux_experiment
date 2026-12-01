@@ -3,3 +3,6 @@ allow spawn
 allow files
 allow input
 allow display
+allow dispatcher
+allow serve-files
+allow serve-net

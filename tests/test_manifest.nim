@@ -22,6 +22,13 @@ suite "manifest":
     check m("grant files\ngrant bogus\n").line == 2
     check m("grant " & "x".repeat(130) & "\n").line == 1
 
+  test "every grant name parses back to itself, including the hyphenated serve-* names":
+    for g in GrantName:
+      check m("grant " & nameOf(g) & "\n").grants == {g}
+      check p("allow " & nameOf(g) & "\n").grants == {g}
+    check m("grant serve-files\ngrant dispatcher\n").grants == {gnServeFiles, gnDispatcher}
+    check not m("grant serve_files\n").ok and not m("grant serve-\n").ok
+
   test "policy uses allow, manifest uses grant; the wrong verb is an error":
     check p("allow files\nallow spawn\n").grants == {gnFiles, gnSpawn}
     check not p("grant files\n").ok
