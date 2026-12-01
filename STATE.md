@@ -9,8 +9,8 @@ states of this file are in git history; this file holds the CURRENT state only.
 - Toolchain: Nim 2.2.4 at `/opt/nimtc/nim-2.2.4/bin` (put it on PATH); QEMU 8.2.2 (TCG) + OVMF.
 - Safe make targets: `test`, `test-devices`, `test-qemu-models`, `test-structured`, `disk-add-apps`.
   **Never bare `make`** (its default target opens an interactive QEMU).
-- Gate before any push: all four test targets green, run once and alone (AGENTS.md, VERIFY). CI parity (asan, valgrind, arc, wasm) was clean on 2026-11-18; `test-v2` needs meson, absent in this container.
-- **2026-11-24: the container was recreated.** Nim 2.2.4 was reinstalled to `/opt/nimtc` (from nim-lang.org); QEMU, grub-mkrescue, mtools, meson and the msgpack4nim package are NOT installed, so `test-devices`, `test-qemu-models`, `test-structured` cannot run until they are (GitHub is blocked; apt and raw.githubusercontent.com may work).
+- Gate before any push: all four test targets green, run once and alone (AGENTS.md, VERIFY). CI parity (`test-asan`, `test-valgrind`, `test-wasm`, `test-v2`) was re-run clean on 2026-12-01 in the rebuilt container (meson installed now).
+- 2026-11-24: the container was recreated and the toolchain reinstalled (Nim at `/opt/nimtc`, QEMU, grub, mtools, meson, clang, wasi-libc, msgpack4nim); as of 2026-12-01 every gate target and CI-parity target passes there. A fresh container needs the same steps again (no setup script yet).
 - Last gate (2026-11-15, head 26da1d0): `make test` pass; `test-devices` 39/39 on all three kernels; `test-qemu-models` 16/16 x3; `test-structured` 47/47.
 
 ## Awaiting human (decisions only the human can make; **unanswered means OPEN: nothing is built on a recommendation**)
