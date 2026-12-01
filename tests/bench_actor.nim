@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0
 ## Actor performance benchmark. MUST compile --mm:arc --panics:on (nim-cps).
-## Run with -d:release. Validates the cost model behind the CPS dispatcher:
+## Run with -d:release. Validates the cost model of the actor primitive and of the Stage 2 dispatcher:
 ##   1. deliver() round trip (plant -> resume -> handle -> re-park), ns/msg
 ##   2. direct proc call baseline -> actor overhead factor
 ##   3. bytes of heap per parked actor at scale (dispatcher = thousands parked)
@@ -9,8 +9,8 @@
 import std/[monotimes, times, strformat]
 import ipc/mailbox
 import runtime/actor
-import servers/dispatch/dispatch_logic
-import servers/dispatch/dispatch_wire
+import servers/dispatch/dispatch2
+import servers/dispatch/mp_strict
 import cps
 
 var gAccum: int
@@ -72,27 +72,34 @@ proc benchParkedHeap(n: int) =
   echo &"leak check         : heap growth {growth} B after 10x{n} delivers (want 0)"
   assert growth == 0, "parked-actor heap must be flat — cursor fix regressed?"
 
-var gRouted: int
-
-proc benchSend(ch: cstring; data: pointer; len: int): int {.nimcall.} =
-  inc gRouted; len
-proc benchRecv(ch: cstring; buf: pointer; len: int): int {.nimcall.} = 0
-proc benchSleep(t: uint64) {.nimcall.} = discard
-proc benchLog(m: cstring) {.nimcall.} = discard
-
 proc benchDispatch(ops: int): float =
-  ## Full dispatcher pipeline per request: deliver -> msgpack decode ->
-  ## classify -> pqPush -> drain (peek, msgpack encode, send, pop) -> re-park.
-  var ds: DispatchState
-  dispatchInit(ds, DispatchIface(
-    send: benchSend, recv: benchRecv, sleep: benchSleep, log: benchLog))
-  var a = newDispatcher(addr ds)
-  let msg = mkRequestMsg(encodeRequest(0x00000001'u32, 1))
-  gRouted = 0
+  ## Stage 2 dispatcher, one request round trip: client Call in -> access check, quota, queue ->
+  ## forwarded Request out -> server Answer in -> client Reply out (all the strict MsgPack work included).
+  var d: Dispatcher
+  dInit(d)
+  var c: ClientId
+  doAssert d.addClient({skFiles}, rcNormal, c)
+  doAssert d.addServer(skFiles)
+  var callBuf, ansBuf: array[256, byte]
+  let body = [byte 1, 2, 3, 4]
   let t0 = getMonoTime()
-  for _ in 0 ..< ops: a.deliver(msg)
+  for i in 0 ..< ops:
+    var w = initWriter(callBuf)
+    w.arrayHeader(6)
+    w.putUint(1); w.putUint(uint64(i and 0xffff)); w.putUint(0); w.putUint(1); w.putUint(2); w.putBin(body)
+    d.onMessage(clientPeer(c), callBuf.toOpenArray(0, w.len - 1), uint64(i))
+    let o = d.outPeek()
+    var r = initReader(o.data.toOpenArray(0, o.len - 1))
+    discard r.arrayAny(); discard r.uintv(8)
+    let dcorr = r.uintv(0xffff_ffff'u64)
+    d.outPop()
+    var a = initWriter(ansBuf)
+    a.arrayHeader(4)
+    a.putUint(7); a.putUint(dcorr); a.putUint(0); a.putBin(body)
+    d.onMessage(serverPeer(skFiles), ansBuf.toOpenArray(0, a.len - 1), uint64(i))
+    doAssert d.outPeek() != nil
+    d.outPop()
   result = nsPerOp(t0, getMonoTime(), ops)
-  assert gRouted == ops, "every request must be routed exactly once"
 
 proc benchMailbox(ops: int): float =
   var mb: Mailbox[64]
@@ -113,6 +120,6 @@ when isMainModule:
   echo &"direct call        : {direct:.1f} ns/msg (baseline)"
   echo &"actor deliver      : {deliver:.1f} ns/msg  ({deliver / max(direct, 0.1):.1f}x baseline)"
   echo &"mailbox post+recv  : {mbox:.1f} ns/msg"
-  echo &"dispatcher pipeline: {benchDispatch(Ops):.1f} ns/req  (deliver->decode->classify->queue->encode->route)"
+  echo &"dispatcher round trip: {benchDispatch(Ops):.1f} ns/request  (Call in, Request out, Answer in, Reply out; Stage 2, no actor)"
   benchParkedHeap(Parked)
   echo "BENCH DONE"

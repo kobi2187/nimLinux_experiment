@@ -26,8 +26,8 @@
 ##  * every accepted request gets exactly one reply: the answer, or a loud failure (timeout, server gone).
 ## Static arrays only; the sizes are tunables, not structure.
 
-import priority_queue, qos_policy, mp_strict
-export RequestClass
+import priority_queue, qos_policy, mp_strict, dispatch_reg
+export RequestClass, ServiceKind
 
 const
   MaxClients*          = 16
@@ -44,9 +44,6 @@ const
   TimeoutTicks*: array[RequestClass, uint64] = [50'u64, 100, 500, 3000]
 
 type
-  ServiceKind* = enum
-    skFiles, skNet, skAudio, skRender
-
   ClientId* = distinct uint8      ## the badge the kernel stamps on this client's messages
   SessionId* = distinct uint16
 
@@ -461,6 +458,14 @@ proc sessionLive*(d: Dispatcher; session: SessionId): bool =
 proc pendingSession*(d: Dispatcher; session: SessionId): bool =
   ## True while the glue still owes brokerDone for this session.
   sessionLive(d, session) and d.sessions[int(uint16(session))].pending
+
+proc nextPending*(d: Dispatcher; session: var SessionId; client: var ClientId): bool =
+  ## The glue calls this after onMessage: a session waiting for its channel pair, if any.
+  for i in 0 ..< MaxSessions:
+    if d.sessions[i].live and d.sessions[i].pending:
+      session = SessionId(i)
+      client = d.sessions[i].client
+      return true
 
 # ── time ─────────────────────────────────────────────────────────────────────
 

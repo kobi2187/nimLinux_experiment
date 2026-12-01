@@ -5,7 +5,7 @@
 
 import std/[sets, tables]
 import msgpack4nim
-import servers/dispatch/[dispatch2, mp_strict, priority_queue]
+import servers/dispatch/[dispatch2, mp_strict, priority_queue, dispatch_reg]
 
 var failures = 0
 template check(cond: bool; msg: string) =
@@ -78,6 +78,20 @@ block codec_rejects:
   var w = initWriter(small)
   w.putBin(@[byte 1, 2, 3])
   check not w.ok, "writer overflow must be flagged"
+
+block registration:
+  var buf: array[RegMsgMax, byte]
+  let n = encodeRegClient(buf, {skFiles, skRender}, 2)
+  let r = decodeReg(buf.toOpenArray(0, n - 1))
+  check r.kind == rkClient and r.allowed == {skFiles, skRender} and r.ceiling == 2, "client registration round trip"
+  let m = encodeRegServer(buf, skNet)
+  let q = decodeReg(buf.toOpenArray(0, m - 1))
+  check q.kind == rkServer and q.service == skNet, "server registration round trip"
+  for cut in 0 ..< n: check decodeReg(buf.toOpenArray(0, cut - 1)).kind == rkBad or cut == m, "truncated registration"
+  check decodeReg([byte 0x93, 9, 0xff, 1]).kind == rkBad, "service bits outside the enum are refused"
+  check decodeReg([byte 0x93, 9, 1, 4]).kind == rkBad, "ceiling out of range is refused"
+  check decodeReg([byte 0x92, 10, 9]).kind == rkBad, "unknown service is refused"
+  check decodeReg([byte 0x92, 11, 1]).kind == rkBad, "unknown tag is refused"
 
 # ── harness ──────────────────────────────────────────────────────────────────
 
@@ -341,6 +355,9 @@ block sessions:
   discard d.addServer(skRender)
   d.onMessage(clientPeer(c), openMsg(9, ord(skRender), 0), 0)
   check d.takeAll().len == 0, "nothing is sent before the glue made the channel pair"
+  var ps: SessionId
+  var pc: ClientId
+  check d.nextPending(ps, pc) and ps == SessionId(0) and pc == c, "the glue is told which session is waiting"
   check d.pendingSession(SessionId(0)), "pending"
   d.brokerDone(SessionId(0), true)
   let o = d.takeAll()

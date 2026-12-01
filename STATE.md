@@ -1,6 +1,6 @@
 # STATE.md — Current Status
 
-Last updated: 2026-11-15 (branch `ccr-56330414-wo65nx`, synced to `master` after PR #11 merged). Earlier
+Last updated: 2026-12-01, K2 done (branch `ccr-56330414-wo65nx`, synced to `master` after PR #11 merged). Earlier
 states of this file are in git history; this file holds the CURRENT state only.
 
 ## Repository facts (so no session rediscovers them)
@@ -19,10 +19,10 @@ states of this file are in git history; this file holds the CURRENT state only.
 | 2026-11-17 | **On a user switch, what happens to the first user's running programs**: A end them, B keep running sealed, C freeze, D (yours) save their state so they close but can resume | the session/login design; per-user budgets; the launcher's per-user token list; what a program must be able to save | undecided, left for you |
 | 2026-11-17 | **What proves who logs in** (nothing, a password, a device) and where a user's token set is stored | login; the user-token file format | undecided; the foolish-user rule (a user's tokens never include the system's authority) holds either way |
 | 2026-11-15 | `main` is stale: fast-forward it to `master` or delete it | nothing | fast-forward, then delete later; left as is meanwhile |
-| 2026-11-15 | AGENTS.md revision is an experiment: judge it from the Process log below | nothing | revert from `docs/archive/` if it does not help |
+| 2026-12-01 | **Who may ask for urgent service?** Today every program is capped at "normal" urgency by the dispatcher; the audio and render servers will need "realtime"/"interactive". Options: a line in the program's manifest plus an allowance in `system.pol` (like the other grants); or only servers the launcher marks (a program cannot ask); or a per-user setting | the audio and render servers only (nothing else) | manifest line + policy allowance, same shape as every other grant |
 | 2026-11-14 | S8c: language domains (checked safe Nim subset) for the SASOS model | S8c only | keep PROPOSED |
 
-**Decided 2026-11-24:** wire formats: services use MsgPack; device ports keep their fixed packed records (documented exception: interrupt context, no allocation). **Decided 2026-11-17 (see DECISIONS):** screen capture = Option A (held by the compositor, triggered by the user's key chord, built with the render server V6); users are a token set, several per machine, one active at a time; display ownership = handle-only (D3 option A), BUILT.
+**Decided 2026-12-01:** the AGENTS.md process experiment: human verdict "verdict is good" (keep it). **Decided 2026-11-24:** wire formats: services use MsgPack; device ports keep their fixed packed records (documented exception: interrupt context, no allocation). **Decided 2026-11-17 (see DECISIONS):** screen capture = Option A (held by the compositor, triggered by the user's key chord, built with the render server V6); users are a token set, several per machine, one active at a time; display ownership = handle-only (D3 option A), BUILT.
 
 ## Built (the foundation, by layer; details in BACKLOG status table and DECISIONS)
 - **Authority:** per-task handle tables with generations, rights that only narrow, badges, move/duplicate/
@@ -41,8 +41,8 @@ states of this file are in git history; this file holds the CURRENT state only.
 |---|---------------|-------|----------------|
 | 1 | composable, host-testable modules | **strong** | pure libraries with host tests: handles, channels, buffers, address spaces, manifests, arena |
 | 2 | three interchangeable kernel models | **strong** (2026-11-15) | the 16-test harness AND the 39-test device suite (isolation, handles, spawn, buffers, display, input) pass on monolithic, microkernel and SASOS |
-| 3 | dispatcher as the QoS/concurrency hub | **weak** | Stage 1 exists but is in no app's path; K1 and K2 not started |
-| 4 | CPS coroutines for servers | partial | dispatcher only |
+| 3 | dispatcher as the QoS/concurrency hub | **partial** (2026-12-01) | Stage 2 (K2) runs in ring 3 over handles and is attacked in QEMU (hostile server, cheating client); no real service goes through it yet (the file server still speaks the old protocol), no C client header, no session revoke |
+| 4 | CPS coroutines for servers | **weak** | the actor primitive is tested but no server uses it since the Stage 2 dispatcher is a plain state machine; decide whether this goal still stands |
 | 5 | raylib graphics + audio | strong for direct rendering | pixel-exact on NimixOS; render server (V6) and audio server not started |
 | 6 | capabilities as the only access control | **strong for input and display, partial elsewhere** | handles, rights, spawn, per-task spaces tested; keyboard/mouse (keylogger test) and the screen (overlay test) are capability-only. Still ambient: `chanSend`, the remaining event topics, the file system calls; the shell holds every right |
 
@@ -58,10 +58,9 @@ states of this file are in git history; this file holds the CURRENT state only.
 8. **Static-checking audit** (first pass DONE 2026-11-15 on the foundation code: 2 enum catch-alls made exhaustive, 4 silent discards made assertions; still to audit: bare `int`s standing for handles/sizes/addresses outside the ABI boundary, and the older drivers/shell code). Original scope: find `case` statements over enums that end in a catch-all `else`, bare `int`s standing for handles/sizes/addresses/states, and silent `discard`s of results that can fail; fix them or add the missing compile-time checks. Local and reversible; I take it early because every later step benefits.
 
 **3. Needs direction** (each will be asked in the question template; first = blocks the most)
-- **K1 contract/IDL** (blocks K2 and every server's client library): a frozen API.
 - **E1 event server**: how a subscription is a handle; a new subsystem boundary.
 - **S2k-b2** fold the buffers table into the handle table: changes the frozen buffers API (logged in both projects).
-- **K2 dispatcher stage 2**, **R0 device capabilities** (interrupt/MMIO/DMA as handles), **V6 render server** (12 decisions open), **V8 userspace WASM host**, **S8c language domains**.
+- **R0 device capabilities** (interrupt/MMIO/DMA as handles), **V6 render server** (12 decisions open), **V8 userspace WASM host**, **S8c language domains**.
 - **`main` branch**: fast-forward or delete.
 
 **4. Results you could see next** (you choose the focus; each is a demo you can run)
@@ -75,7 +74,7 @@ states of this file are in git history; this file holds the CURRENT state only.
 | f | **Sound through an audio server** (440 Hz tone via a session) | V10 (needs K3) | K3 |
 
 ## Next in order
-K1 contract/IDL → K3 device ports (then S3b removes the ambient calls) → K2 dispatcher stage 2 →
+~~K1 → K3 → K2~~ (done) → S3b (remove the ambient calls; V2 moves the file server behind the dispatcher) →
 E1 event server → S2k-b2 (one handle table for every object) → V6 render-server slices.
 
 ## Process log (AGENTS.md experiment; see AGENTS.md, last section)

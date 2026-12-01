@@ -115,7 +115,7 @@ NIM_APP = $(NIM) c --skipParentCfg --skipUserCfg \
           --path:$(CURDIR)/apps/nim \
           --nimblePath:$(HOME)/.nimble/pkgs2
 
-NIM_TOOLS = ps kill stats ls top fault buftest clocktest
+NIM_TOOLS = ps kill stats ls top fault buftest clocktest dispclient dispserver disprogue
 
 nim-apps: build/apps/ping_server.elf \
           $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) \
@@ -205,15 +205,12 @@ build/apps/mount_test.elf: apps/mount_test.nim kernel/abi/nimix_abi_stub.c build
 	@mkdir -p build/apps
 	$(NIM_APP) -o:$@ $<
 
-# cps tracing off: debug builds otherwise give EVERY continuation a 4096-entry
-# trace deque — sized for a host malloc, not a 1 MB static app heap.
-build/apps/dispatch_server.elf: servers/dispatch/dispatch_server_elf.nim servers/dispatch/dispatch_logic.nim servers/dispatch/priority_queue.nim servers/dispatch/qos_policy.nim servers/dispatch/dispatch_wire.nim runtime/actor.nim ipc/mailbox.nim build/nimix_abi_stub.o
+# The dispatcher (K2): the Stage 2 state machine over handles; no CPS, no stdlib.
+build/apps/dispatch_server.elf: servers/dispatch/dispatch_server_elf.nim servers/dispatch/dispatch2.nim servers/dispatch/dispatch_reg.nim servers/dispatch/mp_strict.nim servers/dispatch/priority_queue.nim servers/dispatch/qos_policy.nim apps/nim/nimix_time.nim build/nimix_abi_stub.o
 	@mkdir -p build/apps
-	$(subst --os:standalone,--os:any,$(NIM_APP)) --panics:on \
-		-d:cpsTraceDeque=false -d:cpsStackFrames=false \
-		--path:$(CURDIR)/servers/dispatch --path:$(CURDIR)/apps/nim -o:$@ $<
+	$(NIM_APP) --path:$(CURDIR)/servers/dispatch --path:$(CURDIR)/apps/nim -o:$@ $<
 
-build/apps/fs_server.elf: servers/fs/fs_server_elf.nim servers/fs/fs_logic.nim servers/dispatch/dispatch_wire.nim build/nimix_abi_stub.o
+build/apps/fs_server.elf: servers/fs/fs_server_elf.nim servers/fs/fs_logic.nim  build/nimix_abi_stub.o
 	@mkdir -p build/apps
 	$(NIM_APP) --path:$(CURDIR)/servers/fs --path:$(CURDIR)/servers/dispatch --path:$(CURDIR)/apps/nim -o:$@ $<
 
@@ -470,7 +467,6 @@ TEST_FLAGS_ARC = --skipParentCfg --mm:arc --panics:on --path:$(CURDIR) --path:$(
 
 test-arc:
 	@echo "=== NimixOS ARC Test Suite (dispatcher/CPS) ==="
-	$(NIM) c $(TEST_FLAGS_ARC) tests/test_dispatch_logic.nim; $(CHECK) ./tests/test_dispatch_logic
 	$(NIM) c $(TEST_FLAGS_ARC) tests/test_actor.nim; $(CHECK) ./tests/test_actor
 	$(NIM) c $(TEST_FLAGS_ARC) --threads:on tests/test_mpsc_ring.nim; $(CHECK) ./tests/test_mpsc_ring
 	@echo "=== ARC tests passed ==="
