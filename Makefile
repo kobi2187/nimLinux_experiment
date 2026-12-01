@@ -396,6 +396,7 @@ HOST_TESTS = \
   tests/test_zerocopy.nim \
   tests/test_stdlib_shim.nim \
   tests/test_dispatch_queue.nim \
+  tests/test_dispatch2.nim \
   tests/test_flatbuffers.nim \
   tests/test_msgpack_chan.nim \
   tests/test_mailbox.nim \
