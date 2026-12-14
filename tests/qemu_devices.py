@@ -824,6 +824,38 @@ def test_spawn(tmp, iso, bios) -> list:
     return results
 
 
+def test_dispatcher(tmp, iso, bios) -> list:
+    """K2: the dispatcher over handles. `dispatchtest` starts the dispatcher, a file server (serve-files),
+    a hostile network server (serve-net, floods forged answers and session closes) and a client
+    (dispatcher + files) that tries to cheat: a service it was not granted, a claimed urgency above its
+    ceiling, garbage bytes, a flood past its quota, a reused correlation id, a session. The client checks
+    every answer against what only the real file server could have said; the launcher's log must show
+    the grants that made this possible and nothing else."""
+    results = []
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
+    try:
+        try:
+            mark = len(g.out)
+            g.type("dispatchtest")
+            ok = g.wait("dispatchtest-kernel: ok", 90, mark) or g.wait("dispatchtest-kernel: FAIL", 1, mark)
+            time.sleep(1.0)
+            out = g.text(mark)
+            assert "KERNEL PANIC" not in out, "the kernel died: " + out[-800:]
+            fails = [l for l in out.splitlines() if "dispclient: FAIL" in l or "dispatchtest-kernel: FAIL" in l]
+            assert not fails, "\n".join(fails) + "\n" + out[-600:]
+            assert "dispclient: ok" in out, "the client did not finish: " + out[-900:]
+            assert "launcher: dispclient.elf grants: dispatcher" in out, "client grants: " + out[-900:]
+            assert "launcher: dispserver.elf grants: serve-files" in out, "server grants: " + out[-900:]
+            assert "launcher: disprogue.elf grants: serve-net" in out, "rogue grants: " + out[-900:]
+            results.append(("dispatcher", True, "access set, QoS ceiling, quota, garbage, reused id, sessions; forged answers from a hostile server never reached the client"))
+        except Exception as e:                 # noqa: BLE001
+            results.append(("dispatcher", False, str(e)))
+        assert "NimixOS" in g.run("version"), "shell dead after dispatchtest"
+    finally:
+        g.close()
+    return results
+
+
 def test_isolation(tmp, iso, bios) -> list:
     """S8: per-task address spaces. A victim app plants secrets in its own region and in an owned
     buffer and stays alive; attacker apps, running at the same time on their own page tables, try to
@@ -991,9 +1023,13 @@ def main():
     ap.add_argument("--bios", default=nq.DEFAULT_BIOS)
     ap.add_argument("--kernel", default=os.path.join(ROOT, "build/kernel-monolithic"))
     ap.add_argument("--only", choices=("devices", "crashes"))
+    ap.add_argument("--one", help="run just test_<name> (a test taking tmp, iso, bios), for quick iteration")
     a = ap.parse_args()
     results = []
     with tempfile.TemporaryDirectory(prefix="nimix-dev-") as tmp:
+        if a.one:
+            results += globals()["test_" + a.one](tmp, a.iso, a.bios)
+            a.only = "none"
         if a.only in (None, "devices"):
             results += test_devices(tmp, a.iso, a.bios)
         if a.only in (None, "crashes"):
@@ -1011,6 +1047,7 @@ def main():
             results += test_channels(tmp, a.iso, a.bios)
             results += test_isolation(tmp, a.iso, a.bios)
             results += test_spawn(tmp, a.iso, a.bios)
+            results += test_dispatcher(tmp, a.iso, a.bios)
             results += test_keyboard_isolation(tmp, a.iso, a.bios)
             results += test_display_isolation(tmp, a.iso, a.bios)
             results += test_stack_guard(tmp, a.iso, a.bios)

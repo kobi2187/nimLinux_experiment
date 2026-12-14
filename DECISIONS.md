@@ -2614,3 +2614,119 @@ its Nim type and adding it to the lists at the bottom of `contract.nim`.
 the same lists later; that is not done yet.
 **Unblocks:** K2 (dispatcher stage 2) for what depends on message definitions. **Still open (human):** the control-plane
 wire format (MsgPack vs the packed records).
+
+
+## 2026-11-24 — Control-plane wire format: the human's rule, and what is still open
+
+**Asked (2026-11-18):** MsgPack (VISION) or the packed binary records the ports use. **Answered (human, verbatim):**
+"Msgpack unless current format is faster or vastly simpler".
+**This is a rule, not a per-case answer.** MsgPack is the default; the packed records are allowed only where they are
+measurably faster or vastly simpler. What I can say from the code, without running anything: (1) `pack()` returns a Lua-style
+heap string, so a MsgPack message cannot be built in an interrupt handler, where the input events are made; the packed
+records need no allocation. (2) `servers/dispatch/dispatch_wire.nim` is 47 lines of hand-written strict decoder for ONE
+two-field message, because `unpack` asserts (a fatal defect under `--panics:on`) on malformed input; the packed side has a
+strict, non-raising `fromWire` and generated structs (no hand-written decoder per message). What I wanted to measure and
+could not (see below): speed and size on the same three messages.
+**Not decided:** which messages use which. My reading of the rule, offered for the human to confirm, not assumed: device
+ports (input events, display present: hot, in interrupt context, no allocation allowed) stay packed; service-level control
+messages (dispatcher sessions, file/render/network requests: rare, worth inspecting) are MsgPack.
+
+**Environment note (2026-11-24):** the container was recreated: `/opt/nimtc` (Nim), QEMU, grub-mkrescue, mtools and meson are
+gone (only gcc, python3 and valgrind remain). I reinstalled Nim 2.2.4 from nim-lang.org; the QEMU-based gate cannot run until
+the others are reinstalled (GitHub returns 403 from here; raw.githubusercontent.com works).
+**Blocked:** a command that downloaded the MsgPack library (a single stdlib-only file, v0.4.4, from raw.githubusercontent.com
+into the scratchpad) and compiled and ran a micro-benchmark against it was refused by the auto-mode permission check. Not retried.
+
+
+## 2026-11-24 — Wire format: MsgPack is the default; exceptions only for need; a formal known type preferred
+
+**Human (verbatim), clarifying the earlier rule:** "I only meant if msgpack will be the format. If we need faster or no alloc etc
+for certain events or transmission we can use something else, but I prefer a formal known type".
+**Taken as settled:** (1) MsgPack is the standard format for control-plane messages. (2) Service-level messages (the dispatcher's
+requests and sessions, and later the file, render and network services) have no speed or allocation need, so they use MsgPack, as
+the dispatcher already does. K2's message definitions are therefore unblocked. (3) Another format is allowed only where there is a
+real need (speed, no allocation), and then a formal, known format is preferred over a home-made one.
+**NOT settled (asked next, one question):** the device ports (input events made in an interrupt handler, display present) currently
+use our own packed binary records. Those are the "something else" the human allowed, but they are not a formal known type.
+Options: keep them as an documented exception, encode them as MsgPack without heap allocation, or use FlatBuffers. Left open.
+
+
+## 2026-11-24 — Device-port encoding answered: keep our fixed record format
+
+**Asked:** keyboard, mouse and screen messages: keep our own fixed byte layout (option 1), MsgPack without allocation (2), or FlatBuffers (3).
+**Answered (human, verbatim): "No need, keep the current home-made format"** (to the offer to switch; pick = option 1).
+**So, the rule for wire formats is now:** services (the dispatcher, file, render, network) use MsgPack; the device ports (input,
+display) keep their fixed packed records, generated for C from the Nim types by the K1 tool. The reason, for the record: those
+messages are made inside interrupt handlers where nothing may allocate memory, and a fixed layout needs no encoding step.
+Nothing to rebuild. A future port that is not hot and not in interrupt context should start from MsgPack, not from a new
+home-made layout (the human's preference for a formal known type stands as the default; this is the named exception).
+
+
+## 2026-12-01 — K2 dispatcher Stage 2: built (pure library, launcher registration, ring-3 dispatcher, attacking test)
+
+**Asked by the human:** "Do k2" (after the wire-format answers of 2026-11-24). The design calls below are mine, inside K2's own
+boundary, and each is reversible; they are listed so the human can overrule any of them.
+
+**What exists now.**
+- `servers/dispatch/dispatch2.nim` (pure, no kernel): who may talk to which service, request/reply matching, QoS limits, sessions.
+  Messages are MsgPack arrays, strictly decoded by `mp_strict.nim` (no allocation, a deviation is a value; the Stage 1 finding that
+  msgpack4nim `assert`s on bad shapes still stands, so untrusted bytes never go through it; tests cross-check both directions).
+- `servers/dispatch/dispatch_reg.nim`: the launcher's introduction message to the dispatcher.
+- `servers/dispatch/dispatch_server_elf.nim`: the dispatcher as a ring-3 program over handles (rewritten; no CPS, no names, no topics).
+- `kernel/process/launcher.nim`: grants `dispatcher` (client), `serve-files`, `serve-net` (servers) make a channel pair, announce one
+  end to the dispatcher over the registration channel and move the other end to the program. `launch/manifest.nim` gained
+  `serve-files`, `serve-net`. `system.pol` allows `dispatcher`, `serve-files`, `serve-net`.
+- ABI: `nimixWait` now covers up to 32 handles (was 8); the dispatcher waits on its registration channel plus up to 16 clients and 4 servers.
+- Tests: `tests/test_dispatch2.nim` (codec, every guarantee, hostile client and server, truncation/corruption sweep of a good message,
+  random-sequence model with the invariants after every step; 11 source mutations each killed); `dispatchtest` shell command and
+  `test_dispatcher` in `tests/qemu_devices.py` (a file server, a hostile network server flooding forged answers and session closes, a
+  client that cheats). The QEMU test was mutation-checked too: removing the "answer must come from the server the request went to" check
+  fails it (the first version of the hostile server did not fail it: its guesses never reached live ids; it now walks generations 1..6).
+
+**The design calls (mine; reversible).**
+1. *Identity is the handle a message arrives on.* No pid, no name, no field in the bytes says who a peer is. The Stage 1 message carried
+   a caller-supplied `pid`; it is gone. The launcher is the only party that can introduce a peer.
+2. *Access = the manifest.* A client's allowed services are what its manifest asked for and the policy allowed: `files` -> the file
+   service, `net` -> the network service (the names were reserved before; they now mean "may open this service through the dispatcher").
+   The program also needs `dispatcher` to get an endpoint at all.
+3. *Urgency ceiling is `normal` for every client for now.* A client may ask for any class; it gets no more urgency than its ceiling
+   (counted as `clamped`). Nothing yet lets a manifest ask for more, so `realtime` and `interactive` are unreachable until an audio or
+   render server needs them. This is policy: **question for the human, not blocking** (what should earn a higher ceiling, and who says so?).
+4. *Quotas:* 16 live requests and 4 sessions per client; 8 requests in flight per service; one queue per service, so a stuck server
+   blocks only its own clients (a single shared queue would have let one stuck server block everyone). Full queues and tables answer
+   `busy`/`too many` loudly. Stage 1 discarded the result of `pqPush`, so a full queue silently lost requests; that is fixed by design here.
+5. *Every accepted request gets exactly one reply* (the answer, or timeout, or "unavailable" when the server dies). A client that dies
+   gets none and its requests are dropped; its unsent replies are purged so a reused client id cannot inherit them.
+6. *Sessions:* the dispatcher makes the channel pair and moves one end to each side (the client end rides in the `Opened` reply, the
+   server end in `SessionOpen`); the server sees the client's id + 1 as the badge on every message. After that traffic does not pass
+   through the dispatcher. **Not built:** revoking a session the dispatcher has already handed out (the dispatcher keeps no handle to it).
+   A seam; the session ends when either side closes.
+7. *Time* comes from the TSC page the kernel already publishes (`nimix_time.nanoTime`); no syscall was added.
+
+**Rejected.** (a) Keeping Stage 1's CPS actor: the Stage 2 state machine has no suspension points, and the actor's only user was the
+dispatcher; (b) badges as client ids, assigned by the launcher: the dispatcher must allocate ids, and the launcher cannot ask it, so
+identity became "which handle"; (c) one queue for all services (head-of-line blocking); (d) a schema language for the messages
+(human: keep the machinery simple; the messages are six MsgPack arrays documented in `dispatch2.nim`'s header).
+**SURVEY line:** built; the pieces are small (~460 lines state machine, ~120 codec) and sit behind our own interface; no mature
+dispatcher fits a handle-and-badge capability kernel. MsgPack is the format by the human's ruling.
+
+**Budgets.** Kernel static memory: one `Handle` in the launcher and the wait tables going from 8 to 32 entries per task (HsMaxTasks x 24 x 4
+bytes). The dispatcher's own tables (about 130 KB: output queue, 128 request slots, four queues) live in its app region, not the kernel image.
+
+**Not done (listed so nothing pretends):** the real file server (`servers/fs`) still speaks the old named-channel protocol and no
+program uses it through the dispatcher yet (V2); no C client header (the contract generator of K1 should mirror the six messages when a
+C program needs them); no per-manifest urgency ceiling; no session revoke; the Stage 1 files are retired in the next entry.
+
+**Stage 1 retired in the same change:** `dispatch_logic.nim`, `dispatch_wire.nim`, `dispatch_kmod.nim`, `tests/test_dispatch_logic.nim` and the
+app-side `nimixos/ipc.nim` + `wire_types.nim` (the `pid`-in-the-message protocol) are deleted: nothing used them and one of them was the
+forgeable-identity design. The actor primitive (`runtime/actor.nim`, `ipc/mailbox.nim`) stays with its own tests. `make bench-arc` now measures
+the Stage 2 round trip (Call in, Request out, Answer in, Reply out): about 400 ns per request on this machine, the same cost class as Stage 1's
+377 ns for one leg, with the strict decoding and all access, quota and correlation checks included. `chantest` was adjusted for the wait limit
+(its "too many handles" case now uses 33).
+
+
+## 2026-12-01 — AGENTS.md process experiment: verdict
+
+**Human (verbatim), answering the Awaiting item "judge the AGENTS.md revision from the Process log":** "verdict is good".
+**Taken as:** keep the 2026-11-15 revision; the item leaves the Awaiting list. The same message said "Do k2" (done, see the K2 entry)
+and "later on user decisions, u can do the demo": the user-switching questions stay OPEN, and I take the demo (a visible result) next.

@@ -1,0 +1,3 @@
+# dispclient: a client of the dispatcher that may open the file service (and asks for nothing else)
+grant dispatcher
+grant files

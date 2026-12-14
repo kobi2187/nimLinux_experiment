@@ -15,6 +15,8 @@
 ## Errors: 0/pid on success; -1 bad handle or argument (the same code the channel calls use);
 ## -30 file not found; -31 not a loadable image; -32 out of regions, spaces or tasks; -33 busy.
 import ../../ipc/handles/handle_table
+import ../../ipc/handles/channel
+import ../../servers/dispatch/dispatch_reg
 import ../handles/khandles
 import ../process_table
 import ../space/kspace
@@ -132,6 +134,31 @@ proc readSmall(path: cstring; buf: var array[2048, char]): int =
   ## A small text file, or -1 (missing, unreadable or too big).
   if imageReader == nil: -1 else: imageReader(path, cast[ptr byte](addr buf[0]), buf.len)
 
+var gDispReg: Handle
+  ## The launcher's end of the dispatcher's registration channel (held in the spawner's table). Set once
+  ## by the shell when it starts the dispatcher; NoHandle until then.
+
+proc khDispatcherRegistry*(h: Handle) = gDispReg = h
+
+proc introduce(spawner: int; msg: openArray[byte]; grants: var array[SpawnGrantMax, Grant];
+               n: var int): bool =
+  ## Make a channel pair, tell the dispatcher about one end (a registration message carrying it), and
+  ## put the other end in `grants`. Either all of it happens or nothing is left behind.
+  if gDispReg == NoHandle or n >= SpawnGrantMax: return false
+  var forDispatcher, forProgram: Handle
+  let both = Rights(rtRead.uint32 or rtWrite.uint32 or rtWait.uint32)
+  # both ends start transferable (they must move); each is narrowed to `both` as it moves
+  if chCreate(gHs, gCh, spawner, rtChannelDefault, rtChannelDefault, 0, 0, forDispatcher, forProgram) != crOk: return false
+  let sent = chWrite(gHs, gCh, spawner, gDispReg, msg, [SendHandle(h: forDispatcher, rights: both)])
+  if sent != crOk:
+    var d: Destroyed
+    discard hsClose(gHs, spawner, forDispatcher, d)
+    discard hsClose(gHs, spawner, forProgram, d)
+    return false
+  grants[n] = Grant(h: forProgram, rights: both)
+  inc n
+  true
+
 proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
                      grants: var array[SpawnGrantMax, Grant]): int =
   ## The launcher's policy step: the handles this program is given, from `<program>.mf` (what it asks
@@ -173,8 +200,25 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
         line.add " " & nameOf(g)
       else:
         line.add " (" & nameOf(g) & ": held by another program)"
-    of gnDispatcher, gnFiles, gnNet:
-      line.add " (" & nameOf(g) & " not available yet)"
+    of gnDispatcher:
+      # a client of the dispatcher: it may open exactly the services its manifest asked for and the
+      # policy allowed (`files`, `net`), at the default urgency ceiling (nothing is more urgent than normal
+      # until a manifest can ask for more).
+      var allowed: set[ServiceKind]
+      if gnFiles in eff: allowed.incl skFiles
+      if gnNet in eff: allowed.incl skNet
+      var msg: array[RegMsgMax, byte]
+      let ml = encodeRegClient(msg, allowed, 2)
+      if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result): line.add " " & nameOf(g)
+      else: line.add " (dispatcher: not running)"
+    of gnServeFiles, gnServeNet:
+      let svc = if g == gnServeFiles: skFiles else: skNet
+      var msg: array[RegMsgMax, byte]
+      let ml = encodeRegServer(msg, svc)
+      if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result): line.add " " & nameOf(g)
+      else: line.add " (" & nameOf(g) & ": no dispatcher)"
+    of gnFiles, gnNet:
+      line.add " (" & nameOf(g) & " is reached through the dispatcher)"
   if result == 0 and line[^1] == ':': line.add " none"
   klog(llInfo, line)
 

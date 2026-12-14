@@ -73,3 +73,28 @@ proc pqPop*(pq: var PriorityQueue; req: var DispatchRequest): bool =
 proc pqPeek*(pq: PriorityQueue): ptr DispatchRequest =
   if pq.count == 0: return nil
   unsafeAddr pq.heap[0]
+
+proc pqRemoveSlot*(pq: var PriorityQueue; slot: int): bool =
+  ## Remove the one queued request whose payloadSlot is `slot` (a client died, a server went away).
+  ## False if it is not queued. O(n); only for rare cleanup, never on the request path.
+  var i = -1
+  for k in 0 ..< pq.count:
+    if pq.heap[k].payloadSlot == slot:
+      i = k
+      break
+  if i < 0: return false
+  dec pq.count
+  if i == pq.count: return true
+  pq.heap[i] = pq.heap[pq.count]
+  # The moved element may belong above or below position i.
+  while i > 0 and pqLess(pq.heap[i], pq.heap[(i - 1) div 2]):
+    swap(pq.heap[i], pq.heap[(i - 1) div 2])
+    i = (i - 1) div 2
+  while true:
+    let l = 2*i+1; let r = 2*i+2
+    var best = i
+    if l < pq.count and pqLess(pq.heap[l], pq.heap[best]): best = l
+    if r < pq.count and pqLess(pq.heap[r], pq.heap[best]): best = r
+    if best == i: break
+    swap(pq.heap[i], pq.heap[best]); i = best
+  true

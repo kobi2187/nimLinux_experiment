@@ -67,6 +67,7 @@ type
     scDevtest       ## devtest <gpu|snd|net|input> — exercise a virtio device
     scChantest      ## chantest — handles and channels between this shell and a ring-3 program
     scIsotest       ## isotest — is one app's memory out of another running app's reach?
+    scDispatchtest  ## dispatchtest — the dispatcher, a file service, a hostile server and a client that cheats
     scKeytest       ## keytest — only the program given the input port sees keys; a keylogger gets nothing
 
 # ── String helpers ─────────────────────────────────────────────────────────
@@ -114,6 +115,7 @@ proc parseCommand*(buf: openArray[char], len: int): ShellCommand =
   if bufEq(buf, first, last, "chantest"): return scChantest
   if bufEq(buf, first, last, "isotest"): return scIsotest
   if bufEq(buf, first, last, "keytest"): return scKeytest
+  if bufEq(buf, first, last, "dispatchtest"): return scDispatchtest
   # "run <file>", "exec <file>", "kill <pid>" — prefix match
   if last - first >= 3 and buf[first] == 'r' and buf[first+1] == 'u' and
      buf[first+2] == 'n' and buf[first+3] == ' ':  return scRun
@@ -685,6 +687,38 @@ proc cmdKeytest() =
     kprint("keytest-kernel: console took the port back\n")
   if bad == 0: kprint("keytest-kernel: ok\n")
 
+proc cmdDispatchtest() =
+  ## K2: start the dispatcher with a registration channel, then a file server (grant serve-files), a hostile
+  ## network server (serve-net) and a client (dispatcher + files) that tries to cheat. The client prints the
+  ## verdicts ("dispclient: ok"); this command prints "dispatchtest-kernel: ..." for tests/qemu_devices.py.
+  var bad = 0
+  proc fail(what: string) =
+    inc bad
+    kprint("dispatchtest-kernel: FAIL "); kprint(what); kprint("\n")
+  let me = khMe()
+  var regKept, regGiven: Handle
+  if chCreate(gHs, gCh, me, rtChannelDefault, rtChannelDefault, 0, 0, regKept, regGiven) != crOk:
+    fail("no channel for the registration"); return
+  khDispatcherRegistry(regKept)
+  gSpawnGrant = regGiven                                  # the dispatcher's bootstrap handle
+  let disp = launchProgram("dispatch_server.elf", "")
+  if disp.slot < 0: fail("the dispatcher did not start"); return
+  let srv = launchProgram("dispserver.elf", "")
+  let rogue = launchProgram("disprogue.elf", "")
+  if srv.slot < 0 or rogue.slot < 0: fail("the servers did not start")
+  let settle = pitTicks() + 50
+  while pitTicks() < settle: sti(); hlt()
+  let cl = launchProgram("dispclient.elf", "")
+  if cl.slot < 0: fail("the client did not start")
+  elif not waitTaskGone(cl.slot, cl.pid, 3000): fail("the client did not finish")
+  if srv.slot >= 0 and not waitTaskGone(srv.slot, srv.pid, 500): fail("the file server did not stop")
+  if rogue.slot >= 0 and not waitTaskGone(rogue.slot, rogue.pid, 1500): fail("the hostile server did not finish")
+  discard procKill(disp.slot)
+  khDispatcherRegistry(NoHandle)
+  var d: Destroyed
+  discard hsClose(gHs, me, regKept, d)
+  if bad == 0: kprint("dispatchtest-kernel: ok\n")
+
 proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
                  first, last: int; physMgr: PhysicalMemManager) =
   case cmd
@@ -703,6 +737,7 @@ proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
   of scChantest: cmdChantest()
   of scIsotest: cmdIsotest()
   of scKeytest: cmdKeytest()
+  of scDispatchtest: cmdDispatchtest()
   of scNetinfo: cmdNetinfo()
   of scDevtest:
     var dev: array[16, char]

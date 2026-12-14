@@ -65,10 +65,10 @@ int main(void) {
     chk(dt < 5000, "woken by the write, not by the timeout");
     printf("chantest: blocking wait took %lld ms\n", dt);
     /* misuse of wait */
-    NimixWaitItem bad[9];
-    for (int i = 0; i < 9; i++) { bad[i].handle = boot; bad[i].ready = 0; }
+    NimixWaitItem bad[33];
+    for (int i = 0; i < 33; i++) { bad[i].handle = boot; bad[i].ready = 0; }
     chk(nimixWait(bad, 0, 5) < 0, "wait on no handles");
-    chk(nimixWait(bad, 9, 5) < 0, "wait on too many handles");
+    chk(nimixWait(bad, 33, 5) < 0, "wait on too many handles");
     chk(nimixWait(NULL, 1, 5) < 0, "wait through a NULL list");
     chk(nimixWait((NimixWaitItem *)0x1000, 1, 5) < 0, "wait through a kernel pointer");
     NimixWaitItem forged = { 0x7777u, 0 };

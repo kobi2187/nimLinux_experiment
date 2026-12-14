@@ -160,7 +160,7 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | Module | Path | Status | Notes |
 |--------|------|--------|-------|
 | ping_server | `servers/ping/` | BUILT | IPC demo — proves full stack |
-| dispatch_server | `servers/dispatch/` | PARTIAL | CPS actor + `dispatchPump`; ELF owns `dispatch` via `chanCreate` and receives by capability — RUNS in ring 3 alongside apps (QEMU). Next: real clients + target servers (fs) |
+| dispatch_server | `servers/dispatch/` | PARTIAL | **Stage 2 (K2) BUILT**: pure state machine `dispatch2.nim` (access sets from manifests, correlation, QoS ceiling, per-client quotas, per-service queues, sessions), strict MsgPack `mp_strict.nim`, launcher introduction `dispatch_reg.nim`, ring-3 program over handles (`dispatch_server_elf.nim`); attacked in QEMU (`dispatchtest`). Not yet in any real app's path: the file server still speaks the old protocol (V2); no C client header; no session revoke |
 | fs_server | `servers/fs/` | BUILT | ELF; owns `fs`; request `topic\0path\0` → event reply (≤508 B inline) |
 | input_server | — | PLANNED | IRQ1 PS2 → key events → event_server |
 | log_server | — | PLANNED | ring buffer, queryable |
@@ -363,3 +363,4 @@ monolithic model may still link a server in.
 | 2026-11-17 | K3 layers 2-4: `kernel/ports` (input port glue, syscalls PortCall 52 / PortEvent 53, port handles waitable), `input/evdev_decode`, launcher grants the input port by moving the console's handle; global `input` topic and PS/2 topics removed; `libnimix/nimix_input.h` | DECISIONS.md §K3 layers 2-4 |
 | 2026-11-17 | Display is a device port: `ipc/ports/display_port`, handler in `kernel/display`, `kernel/ports` generalized to several ports; syscalls 37-40 retired (reserved); `libnimix/nimix_display.h`; first-present display ownership gone | DECISIONS.md §D3 answered |
 | 2026-11-18 | K1: `ipc/ports/contract.nim` + `tools/gen_contract.nim` generate `libnimix/nimix_contract.h` and `tests/libnimix/port_vectors.txt` from the Nim wire types; the C port headers use them | DECISIONS.md §K1 built |
+| 2026-12-01 | K2: dispatcher Stage 2 over handles. Identity is the handle a message arrives on (no pid in the bytes); launcher introduces clients and servers over a registration channel; manifest names `dispatcher`, `serve-files`, `serve-net`; Stage 1 (actor, named channel, pid) retired; `nimixWait` covers 32 handles | DECISIONS.md §K2 dispatcher Stage 2 |

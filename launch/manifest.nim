@@ -22,11 +22,13 @@
 type
   GrantName* = enum
     gnSpawn        ## the right to start programs (a process handle)
-    gnDispatcher   ## an endpoint of the dispatcher, badged with the app's identity
+    gnDispatcher   ## an endpoint of the dispatcher (the app is a client; `files`/`net` say which services it may open)
     gnDisplay      ## the single-client display port
     gnInput        ## the input stream of the focused window
     gnFiles        ## a directory scope on the file server
     gnNet          ## the network
+    gnServeFiles   ## be the file server: the dispatcher's end of the files service
+    gnServeNet     ## be the network server
 
   GrantSet* = set[GrantName]
 
@@ -37,7 +39,7 @@ type
 
 const
   MaxLine = 120
-  names: array[GrantName, string] = ["spawn", "dispatcher", "display", "input", "files", "net"]
+  names: array[GrantName, string] = ["spawn", "dispatcher", "display", "input", "files", "net", "serve-files", "serve-net"]
 
 func nameOf*(g: GrantName): string = names[g]
 

@@ -145,7 +145,7 @@ type
     chanStatus*:   proc(h: uint32): int {.nimcall.}
       ## bit 0: readable now; bit 1: peer closed.
     wait*:         proc(items: pointer; n: int; ticks: uint32): int {.nimcall.}
-      ## Block until one of up to 8 channel ends is readable or peer-closed, or the timeout (PIT ticks,
+      ## Block until one of up to 32 channel ends is readable or peer-closed, or the timeout (PIT ticks,
       ## 0xFFFFFFFF = forever) passes. Returns how many are ready; 0 = timeout; < 0 = error.
     chanWriteBatch*: proc(h: uint32; buf: pointer; len: int; count: int): int {.nimcall.}
       ## `count` records (u16 length + bytes) in one call; returns how many were queued.

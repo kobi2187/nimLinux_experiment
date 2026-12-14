@@ -1,0 +1,2 @@
+# disprogue: a hostile network server
+grant serve-net
