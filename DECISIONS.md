@@ -2828,3 +2828,5 @@ showed that a too long body was not covered (in C that is a write past the array
 **Changed on the way:** both sides now keep a handle only from a session message and close any other. Before, the Nim side kept the first handle of
 any message, so one attached to a bad message leaked.
 **Proven in QEMU:** `cdispclient` (C) runs in `dispatchtest` before the Nim client. **Static memory:** none in the kernel.
+**Found while checking the test:** Nim's compile cache does not see a changed C header, so the test first passed on a header with a fault put in.
+The headers' hash is now part of the compile flags. Any later test that compiles C from Nim needs the same.

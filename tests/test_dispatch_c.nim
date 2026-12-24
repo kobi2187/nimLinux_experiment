@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0
 ## The C side of the dispatcher (libnimix/nimix_dispatch.h) against the Nim side, linked into one program: the
 ## same arguments must give the same bytes, and the same bytes must be read the same way, damaged ones included.
-import std/[os, unittest, random]
+import std/[os, unittest, random, hashes]
 import ../servers/dispatch/[dispatch2, dispatch_wire, dispatch_contract]
 
 const Root = currentSourcePath().parentDir.parentDir
 {.passC: "-I" & Root & "/libnimix -I" & Root & "/kernel/abi".}
+# Nim recompiles a C file only when that file or its flags change, not when a header does. The headers' hash in the
+# flags makes an edited header count; without it this test passes on the old header.
+const HeaderHash = hash(staticRead(Root & "/libnimix/nimix_dispatch.h") & staticRead(Root & "/libnimix/nimix_dispatch_contract.h") &
+                        staticRead(Root & "/kernel/abi/nimix_abi.h"))
+{.passC: "-DSHIM_HEADERS=" & $(HeaderHash and 0x7fffffff).}
 {.compile: "libnimix/dispatch_shim.c".}
 
 type CMsg = object
