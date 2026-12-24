@@ -94,7 +94,7 @@ B and D come first by choice, so that windows are not built over open file acces
 | 11 | Spike: Nim + picolibc + raylib in one program, drawing one frame (V6-0) | yes | it draws a frame on NimixOS, or we know why not | the biggest technical unknown of the render server; "no" changes its language, so find out early |
 | 12 | Compositor as a pure library: window order, overlap, damage | yes | random layouts: the incremental result equals a full redraw, pixel for pixel | the hard logic of two windows, testable on the host now, and needed whichever way the V6 decisions go |
 | 13 | Revoke a session the dispatcher has handed out | yes | after a revoke the program's next file request fails, while it is running | "until revoked" has to mean now, not after the program restarts; the dispatcher keeps no hold on a session today |
-| 14 | Approval prompt and store | after section 6 | first use asks; a yes survives a reboot; a revoke stops it; a program cannot draw or answer the prompt itself | this is the human's ruling of 2026-12-24 |
+| 14 | Approval prompt and store | store yes, prompt after section 6 | first use asks; a yes survives a reboot; a revoke stops it; a program cannot draw or answer the prompt itself | this is the human's ruling of 2026-12-24 |
 
 **Order.** 1 and 2 are done. Then 3, 4 and 5, then 6, 13, 14 and 7. Tasks 9 to 12 do not depend on the file work, so
 they fill any wait for an answer.
@@ -102,7 +102,7 @@ they fill any wait for an answer.
 **Left out on purpose:** the full render server, event server and WASM host (each needs decisions first); audio and network
 (they need D, and nothing else waits for them); login (undecided).
 
-## 6. The question that blocks the most
+## 6. File approvals: what is decided, what is open
 
-File access is by user approval, remembered until revoked (human, 2026-12-24). Open: does one approval cover the file, its folder, or
-whichever the user picks? It blocks tasks 14 and 7. See `STATE.md`, "Awaiting human".
+File access is by user approval, remembered until revoked, and one approval covers the file's whole folder (human, 2026-12-24). Open:
+whether reading and writing are one yes or two. It blocks only the prompt (task 14). See `STATE.md`, "Awaiting human".

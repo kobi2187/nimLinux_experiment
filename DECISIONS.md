@@ -2765,3 +2765,12 @@ queue, so a late answer cannot be matched to the next request or written into a 
 off visibly. No change to the frozen transport interface. Both QEMU tests fail on the previous kernel.
 **Cost:** a stuck disk blocks for 5 s per attempt, and the shell tries three names. No static memory added.
 **Built, not adopted:** both are under 100 lines inside our own modules.
+
+## 2026-12-24 — Human's ruling: one file approval covers the whole folder
+
+**Asked:** does approving a program for `/docs/notes.txt` cover A that file, B the whole `/docs` folder, or C whichever the user picks.
+**Human (verbatim):** "B is reasonable".
+**A consequence to handle when building it:** today every file, the system's included, sits in the root folder, so "the folder" of a root
+file would be the whole disk. The user's files need folders of their own first, and the root folder must not be offered.
+**Still OPEN:** whether reading and writing are one approval or two; whether a "no" is remembered; whether approvals extend to the screen,
+keyboard and network.

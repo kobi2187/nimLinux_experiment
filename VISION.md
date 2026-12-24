@@ -126,7 +126,8 @@ without changing it. Details: `docs/proposals/core_design.md`, `capabilities.md`
   prompts"; the next one replaces that.)
 - **The user approves file access, and the approval is remembered until revoked (human, 2026-12-24).** Said as: "Since
   this os specializes safety, we go with user approvals (that are remembered until revoked)". An approval adds a token to
-  that user's set for that program. It is never offered for the system's own files.
+  that user's set for that program. It is never offered for the system's own files. One approval covers the
+  file's whole folder (human, 2026-12-24: "B is reasonable").
 
 - **Wire formats (human, 2026-11-24).** Services use MsgPack (a formal, known format). Device ports keep our fixed packed
   records: interrupt-context messages cannot allocate. A new port that is not hot starts from MsgPack.
