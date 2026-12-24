@@ -8,7 +8,7 @@
 ## compile error, and adding a message means adding it to the two lists at the bottom.
 ## Pure: no files, no hardware. tools/gen_contract.nim writes the files; tests/test_contract.nim checks them.
 import std/[strutils, typetraits]
-import port, input_port, display_port
+import port, input_port, display_port, disk_port
 import ../handles/channel
 
 # ── C type names ──────────────────────────────────────────────────────────────
@@ -65,7 +65,9 @@ proc generateHeader*(): string =
   result.add "#define NIMIX_PORT_DESCRIBE_OP 0x" & toHex(int(PortDescribeOp), 4) & "u\n"
   result.add "#define NIMIX_PORT_LOST_OP 0x" & toHex(int(EventLostOp), 4) & "u\n"
   result.add "#define NIMIX_DISPLAY_MAX_MODES " & $MaxWireModes & "\n"
-  result.add "#define NIMIX_DISPLAY_FORMAT_B8G8R8X8 " & $FormatBgrx & "\n\n"
+  result.add "#define NIMIX_DISPLAY_FORMAT_B8G8R8X8 " & $FormatBgrx & "\n"
+  result.add "#define NIMIX_DISK_SECTOR_BYTES " & $DiskSectorBytes & "\n"
+  result.add "#define NIMIX_DISK_MAX_SECTORS " & $MaxDiskSectors & "\n\n"
   result.add cEnum(MsgClass)
   result.add cEnum(PortStatus)
   result.add cEnum(PortKind)
@@ -73,6 +75,7 @@ proc generateHeader*(): string =
   result.add cEnum(InputKind)
   result.add cEnum(KeyAction)
   result.add cEnum(DisplayOp)
+  result.add cEnum(DiskOp)
   result.add cStruct(LostWire)
   result.add cStruct(InputInfo)
   result.add cStruct(KeyWire)
@@ -84,6 +87,8 @@ proc generateHeader*(): string =
   result.add cStruct(DisplayModesWire)
   result.add cStruct(SetModeWire)
   result.add cStruct(PresentWire)
+  result.add cStruct(DiskInfoWire)
+  result.add cStruct(DiskIoWire)
 
 # ── test vectors ──────────────────────────────────────────────────────────────
 
@@ -122,3 +127,9 @@ proc generateVectors*(): string =
   m = displayRequest(doPresent)
   putPayload(m, PresentWire(handle: 7, strideBytes: 2560, sx: 1, sy: 2, w: 640, h: 400, dx: -10, dy: 20))
   result.add "request present 7 2560 1 2 640 400 -10 20 = " & hexOf(m) & "\n"
+  m = diskRequest(koInfo)
+  result.add "disk info = " & hexOf(m) & "\n"
+  m = diskRequest(koRead); putPayload(m, DiskIoWire(sector: 0x1_0000_0002'u64, count: 16, handle: 7, offset: 512))
+  result.add "disk read 4294967298 16 7 512 = " & hexOf(m) & "\n"
+  m = diskRequest(koWrite); putPayload(m, DiskIoWire(sector: 65535, count: 1, handle: 65537, offset: 0))
+  result.add "disk write 65535 1 65537 0 = " & hexOf(m) & "\n"

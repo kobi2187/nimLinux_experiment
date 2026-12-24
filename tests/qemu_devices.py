@@ -24,6 +24,7 @@ a kernel-mode fault (devtest crash-*) halts, one boot per fault.
 import argparse
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -161,7 +162,7 @@ def check_net(pcap):
 
 def boot(tmp, **kw) -> Guest:
     cfg = nq.QemuConfig(iso=os.path.join(ROOT, kw.pop("iso")), bios=kw.pop("bios"),
-                        disk=os.path.join(ROOT, "disk.img"), serial="stdio",
+                        disk=kw.pop("disk", os.path.join(ROOT, "disk.img")), serial="stdio",
                         qmp=os.path.join(tmp, "qmp.sock"), **kw)
     g = Guest(cfg)
     if not g.wait(PROMPT, 120):
@@ -1033,6 +1034,48 @@ def test_display_isolation(tmp, iso, bios) -> list:
     return results
 
 
+def test_disk_port(tmp, iso, bios) -> list:
+    """M3: the raw disk belongs to the one program that was given it. disktest (manifest: grant disk) reads and writes
+    sectors, is refused everything outside the disk or its buffers, sees the kernel's file calls refused meanwhile, and
+    renames a file by editing the directory's raw bytes; afterwards the kernel must see the new name (it must not go on
+    with what it had cached). diskthief (no manifest) gets nothing. The host then checks the disk image itself."""
+    disk = os.path.join(tmp, "own-disk.img")       # its own copy: this test changes the disk
+    shutil.copyfile(os.path.join(ROOT, "disk.img"), disk)
+    with open(disk, "rb") as f:
+        f.seek(-512, 2)
+        last = f.read()
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",), disk=disk)
+    try:
+        def step(cmd, done, timeout=60):
+            mark = len(g.out)
+            g.type(cmd)
+            assert g.wait(done, timeout, mark), f"{cmd}: no '{done}': " + g.text(mark)[-900:]
+            g.wait("app exit code", 10, mark)
+            return g.text(mark)
+        out = step("diskthief", "diskthief: refused")
+        assert "launcher: diskthief.elf grants: none" in out, "it was granted something: " + out[-600:]
+        assert "notes.txt" in step("ls", "app exit code").lower(), "no notes.txt to begin with"
+        out = step("disktest", "disktest: ok")
+        assert "launcher: disktest.elf grants: disk" in out, "grants: " + out[-600:]
+        assert "the kernel's file code is refused" in out, "the kernel did not say that it stood aside: " + out[-600:]
+        names = step("ls", "app exit code").lower()
+        assert "moved.txt" in names and "notes.txt" not in names, "the kernel still sees the old directory: " + names[-900:]
+        listing = subprocess.run(["mdir", "-b", "-i", disk, "::"], capture_output=True, text=True).stdout.lower()
+        assert "moved.txt" in listing and "notes.txt" not in listing and "intruder" not in listing, "the image: " + listing[-600:]
+        with open(disk, "rb") as f:
+            f.seek(-512, 2)
+            assert f.read() == last, "the last sector was not restored"
+        out = step("disktest wipe", "disktest: wiped")    # also: the port came back and could be given again
+        assert "file code is refused" not in out, "a file call happened meanwhile, so this proves nothing: " + out[-600:]
+        step("ls", "no such program")              # with the old cache the kernel would go on as if nothing had happened
+        assert "NimixOS" in g.run("version"), "shell dead after disktest"
+        return [("disk-port", True, "only the holder reads and writes sectors, inside the disk and its buffers; the kernel stands aside, then sees the change")]
+    except Exception as e:                     # noqa: BLE001
+        return [("disk-port", False, str(e))]
+    finally:
+        g.close()
+
+
 def test_stack_guard(tmp, iso, bios) -> list:
     """A program that overflows its own stack hits the guard page and is killed by a page fault (and the
     kernel survives); a program that uses a lot of stack legitimately (about 400 KB) is not disturbed."""
@@ -1132,6 +1175,7 @@ def main():
             results += test_dispatcher(tmp, a.iso, a.bios)
             results += test_keyboard_isolation(tmp, a.iso, a.bios)
             results += test_display_isolation(tmp, a.iso, a.bios)
+            results += test_disk_port(tmp, a.iso, a.bios)
             results += test_stack_guard(tmp, a.iso, a.bios)
             results += test_crashes(tmp, a.iso, a.bios, a.kernel)
     for name, ok, msg in results:

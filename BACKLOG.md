@@ -64,7 +64,7 @@ L5 CLIENTS
 | K3 | device-port interface | L2 | **DONE for input** (human chose the typed port 2026-11-16): `ipc/ports` (typed ops/events, exclusive binding, direct + channel transports), `kernel/ports` (glue, syscalls 52-53, wait, launcher grant), the input device module behind it, consumers migrated, `input` topic and PS/2 topics gone. Display port (M1) and further devices follow the same pattern | S1 S2 S5b | `keyboard-isolation`, `test_ports`, `test_evdev_decode`, `test_no_ambient_input`, keys-*/mouse-* through the port |
 | M1 | display device module | L3 | **DONE (port, 2026-11-17)**: typed display port, handle-only ownership (D3 option A), syscalls 37-40 retired, `libnimix/nimix_display.h`; the screen-capture operation is NOT built (compositor-held, with V6) | K3 | `display-*` through the port, `display-isolation` (overlay attacker), `test_ports` display suite, `test_display.c` |
 | M2 | input device module | L3 | **DONE (port + decoder; virtio-input)**; PS/2 not routed (R3b TODO: scancode set 1 to evdev, then PS/2 keys reach the port) | K3 | `keyboard-isolation` |
-| M3-5 | block, net, sound modules | L3 | drivers DONE; ports TODO | K3 | per module |
+| M3-5 | block, net, sound modules | L3 | drivers DONE; block port DONE (`kernel/disk`, `grant disk`); net and sound ports TODO | K3 | per module |
 | V1 | render server (V6 slices V6-0..g) | L4 | TODO (proposal) | K2 K3 S4 S5b M1 M2 | pixel-equal windows, hostile client refused |
 | V2 | file server with lent buffers (+ directory scopes) | L4 | SCAFFOLD (ELF exists, calls kernel FS) | K2 K3 M3 | path escape fails |
 | V3 | console server + terminal client | L4 | SCAFFOLD (kernel console/shell) | V1 M2 | typing in a window runs shell commands |

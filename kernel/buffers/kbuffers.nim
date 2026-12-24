@@ -150,6 +150,14 @@ proc kbufReadable*(h: uint32; base: var uint64; size: var int): bool =
   applyRights(t)
   true
 
+proc kbufWritable*(h: uint32; base: var uint64; size: var int): bool =
+  ## Like kbufReadable, for services that write into the caller's buffer (a disk read): false for a buffer the caller
+  ## can only read (sealed, or lent to it for reading).
+  let t = me()
+  var w: bool
+  if gStore.bufMapAddr(t, BufHandle(h), base, w) != beOk or not w: return false
+  kbufReadable(h, base, size)
+
 proc kbufAccessible*(p, n: uint64; write: bool): bool =
   ## May the RUNNING task read (write) arena bytes [p, p+n)? Walks the runs its page tables currently
   ## carry. The kernel dereferences syscall arguments with supervisor rights, which ignore those page

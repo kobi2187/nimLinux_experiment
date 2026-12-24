@@ -9,4 +9,5 @@ K2 merged to `master` in PR #14; the demo output follows in its own PR. `ROADMAP
 (milestones, graph, next tasks). Two defects found on the way are fixed and tested: a program could write itself grants, and one disk
 timeout broke the disk until reboot. The human ruled that file access is by user approval, remembered until revoked. Task 3 is done:
 `leaktest` found that killed programs were never cleaned up, now fixed. Task 4 is done:
-C programs reach the dispatcher through `libnimix/nimix_dispatch.h`. Next: ROADMAP 5, 6, 13. Waiting on the human: whether the user approves an app's permission list or the list is enough (blocks the prompt in 14), user switching and login, urgent service, `main`, S8c, V6.
+C programs reach the dispatcher through `libnimix/nimix_dispatch.h`. Task 5 is done:
+the raw disk is a port held by one program (`grant disk`). Next: ROADMAP 6, 13. Waiting on the human: whether the user approves an app's permission list or the list is enough (blocks the prompt in 14), user switching and login, urgent service, `main`, S8c, V6.

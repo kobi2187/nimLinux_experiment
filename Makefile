@@ -52,7 +52,7 @@ gen-contract:
 	./build/gen_contract vectors tests/libnimix/port_vectors.txt
 	./build/gen_contract dispatch libnimix/nimix_dispatch_contract.h
 
-.PHONY: all build apps nim-apps wasm-apps test-wasm iso iso-all qemu qemu-all qemu-gui qemu-debug gdb-attach symbolize run clean test test-valgrind test-asan test-qemu test-qemu-models test-devices test-arc test-p0 test-v7 test-v2 picolibc c-apps
+.PHONY: test-libnimix all build apps nim-apps wasm-apps test-wasm iso iso-all qemu qemu-all qemu-gui qemu-debug gdb-attach symbolize run clean test test-valgrind test-asan test-qemu test-qemu-models test-devices test-arc test-p0 test-v7 test-v2 picolibc c-apps
 
 # Default target: full cycle
 all: build iso qemu
@@ -133,7 +133,7 @@ nim-apps: build/apps/ping_server.elf \
 # stubs in build/nimix_abi_stub.o and finds `appMain` by name, so the image must
 # keep its symbol table (no strip).
 PICOLIBC_INSTALL = build/picolibc/install
-C_APPS = libctest fputest gfxtest rldemo rlkeys rlmouse abifuzz rlbench chantest isotest syscbench spawntest keyclient keylog overlay stackbomb selfgrant leaker cdispclient
+C_APPS = libctest fputest gfxtest rldemo rlkeys rlmouse abifuzz rlbench chantest isotest syscbench spawntest keyclient keylog overlay stackbomb selfgrant leaker cdispclient disktest diskthief
 CC_INC := $(shell gcc -print-file-name=include)
 LIBGCC := $(shell gcc -print-libgcc-file-name)
 C_FLAGS = -O2 -Wall -Wextra -fPIC -ffreestanding -fno-stack-protector -mno-red-zone \
@@ -439,7 +439,16 @@ define host_tests
 	  $(NIM) c $(TEST_FLAGS) -d:noKernelHardware $(1) $$t; $(CHECK) $(2) ./$${t%.nim}; done
 endef
 
-test:
+# The C headers of libnimix, on the host, under sanitizers. Not run by anything until 2026-12-24, although the headers said so.
+LIBNIMIX_TESTS = "clock clock_vectors.txt" "display port_vectors.txt" "disk port_vectors.txt" "input port_vectors.txt" "keymap key_vectors.txt" "pointer"
+test-libnimix:
+	@mkdir -p build/libnimix-tests
+	@set -e; for t in $(LIBNIMIX_TESTS); do set -- $$t; \
+	  gcc -Wall -Wextra -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Ikernel/abi -Ilibnimix -Ivendor/raylib/src \
+	    -o build/libnimix-tests/$$1 tests/libnimix/test_$$1.c -lm; \
+	  (cd tests/libnimix && $(CURDIR)/build/libnimix-tests/$$1 $$2); done
+
+test: test-libnimix
 	@echo "=== NimixOS Test Suite ==="
 	$(call host_tests,,)
 	$(NIM) c --skipParentCfg --mm:arc --panics:on --path:$(CURDIR) -d:noSignalHandler tests/test_cps_eval.nim

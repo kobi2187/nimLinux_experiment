@@ -95,6 +95,11 @@ proc fsMount*(): bool =
   klogInt(llWarn, "fs: mount failed, err=", int64(r))
   false
 
+proc fsForget*() {.nimcall.} =
+  ## Somebody else may have changed the disk: drop everything cached. The next file call mounts it again by itself
+  ## (option 0 = mount on first use), so this touches no hardware and is safe while a task is being cleaned up.
+  if fsMounted: discard f_mount(addr fatfsObj, "", 0)
+
 # ── File reading ──────────────────────────────────────────────────────────────
 
 type

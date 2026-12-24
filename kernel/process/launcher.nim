@@ -190,10 +190,10 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
       if launcherH != NoHandle and hsDuplicate(gHs, spawner, launcherH, rtSpawn or rtTransfer, dup) == heOk:   # transferable here, narrowed to spawn for the child
         grants[result] = Grant(h: dup, rights: rtSpawn); inc result
         line.add " " & nameOf(g)
-    of gnInput, gnDisplay:
+    of gnInput, gnDisplay, gnDisk:
       # a device port is held by ONE task; granting it MOVES the shell's handle to the program (it cannot
       # be duplicated). If the shell no longer holds it (an earlier program has it) the grant is refused.
-      let kind = if g == gnInput: pkInput else: pkDisplay
+      let kind = if g == gnInput: pkInput elif g == gnDisplay: pkDisplay else: pkDisk
       if kportConsoleHolds(kind, spawner):
         grants[result] = Grant(h: kportConsoleHandle(kind), rights: rtRead or rtWrite or rtWait)   # not rtTransfer: it cannot pass it on
         inc result

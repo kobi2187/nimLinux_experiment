@@ -2841,3 +2841,22 @@ it, so every Nim client sent zeros. The encoder is now called in its own stateme
 All Nim program rules now have `FORCE`, like the kernel (about 6 s for all of them); C programs also depend on headers in their own folder.
 **What would have caught it:** the host test compared the encoders, not the functions programs call. It does now. `make test` builds with refc, which
 does not copy here; `make test-asan` builds with arc, as the programs are, and fails on the bug.
+
+## 2026-12-24 — Disk port (ROADMAP 5, M3)
+
+**Built:** `ipc/ports/disk_port.nim` (info, read, write), `kernel/disk/disk.nim`, `libnimix/nimix_disk.h`, grant `disk`. Same pattern as the display:
+one holder, sectors travel in a buffer the caller owns. No outside code was looked for: it is a small layer over our own driver.
+**One user at a time:** the kernel's FAT code and a program both keep parts of the file system in memory, so using the disk together would
+destroy it. While a program holds the port, the kernel's file code is refused, one warning is logged, and no program can be started from
+disk. Accepted for now; it ends when the kernel loads programs through the file server (ROADMAP 6 must solve this: the file server will
+hold the disk all the time).
+**Limits:** at most 16 sectors per request, because the driver polls with interrupts off. No flush: the driver does not negotiate a write cache.
+**How strong the grant is:** the holder can change every file, `system.pol` included. `system.pol` allows it for the whole machine, so any
+program whose manifest asks for it gets it. Programs cannot write manifests, so today only the disk image's maker decides. This must
+be narrowed before apps can be installed.
+**Checked by breaking it:** four protections were removed one at a time (forgetting the cache, standing aside, bounds, sealed buffers) and
+`test_disk_port` failed each time. Without the sealed-buffer check the kernel itself crashes. The cache case first went unnoticed,
+because a refused file call also empties the cache; `disktest wipe` was added for it.
+**Cost:** 4.5 KB static memory (the port's event queue, unused for a disk, as for the display), 4 KB code.
+**Correct the record:** the C tests of the libnimix headers (`tests/libnimix/test_*.c`) were not run by any make target or by CI, though the headers
+said "host-tested". They all passed when run, and `make test` now runs them with ASan and UBSan.
