@@ -8,4 +8,4 @@ attacked in QEMU by a hostile server and a cheating client (`dispatchtest`); Sta
 K2 merged to `master` in PR #14; the demo output follows in its own PR. `ROADMAP.md` is new
 (milestones, graph, next tasks). Two defects found on the way are fixed and tested: a program could write itself grants, and one disk
 timeout broke the disk until reboot. The human ruled that file access is by user approval, remembered until revoked. Next: ROADMAP 3, 4,
-5, 6, 13. Waiting on the human: whether reading and writing are approved together (blocks the prompt in 14), user switching and login, urgent service, `main`, S8c, V6.
+5, 6, 13. Waiting on the human: whether the user approves an app's permission list or the list is enough (blocks the prompt in 14), user switching and login, urgent service, `main`, S8c, V6.

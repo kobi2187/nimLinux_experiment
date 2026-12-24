@@ -2774,3 +2774,12 @@ off visibly. No change to the frozen transport interface. Both QEMU tests fail o
 file would be the whole disk. The user's files need folders of their own first, and the root folder must not be offered.
 **Still OPEN:** whether reading and writing are one approval or two; whether a "no" is remembered; whether approvals extend to the screen,
 keyboard and network.
+
+## 2026-12-24 — Human's ruling: reading and changing are approved separately; apps can list what they need
+
+**Asked:** is approving a folder A one yes for reading and changing, or B asked separately.
+**Human (verbatim):** "B. Probably apps will have a file that details the permissions each needs , so asking is not the only way."
+**Taken as:** B is decided. The permission file is a direction ("probably"), and it fits what exists: `NAME.mf` already lists grants, and can
+gain lines naming a folder and read or change.
+**Still OPEN:** whether the user approves that list (once, at first start) or the list is enough by itself. Not assumed either way: the
+app's author writes the file, so the second reading would let an app decide its own access, short of what `system.pol` forbids.

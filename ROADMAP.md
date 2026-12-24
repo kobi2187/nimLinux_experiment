@@ -104,5 +104,7 @@ they fill any wait for an answer.
 
 ## 6. File approvals: what is decided, what is open
 
-File access is by user approval, remembered until revoked, and one approval covers the file's whole folder (human, 2026-12-24). Open:
-whether reading and writing are one yes or two. It blocks only the prompt (task 14). See `STATE.md`, "Awaiting human".
+Decided by the human, 2026-12-24: file access is by user approval, remembered until revoked; one approval covers the file's whole
+folder; reading and changing are asked separately; an app will probably also have a file listing the permissions it needs, so asking
+while it runs is not the only way. Open: whether the user approves that list, or the list is enough by itself. It blocks only the prompt
+(task 14). See `STATE.md`, "Awaiting human".
