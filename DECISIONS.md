@@ -2896,3 +2896,28 @@ stops programs from starting; it could wipe the disk anyway. After a disk error 
 **Checked by breaking it:** ignoring the unsettled state fails `test_disk_port`; a server that never says it fails `test_files` (the first version of
 that test missed it, because it started its program before the first change). Not tested: dropping the cache before each read.
 **Cost:** 32 bytes static memory, 240 bytes of code.
+
+## 2026-12-24 — Taking a service away from a running program (ROADMAP 13)
+
+**How:** the launcher gives each program a number that is never used twice and tells the dispatcher. `khRevoke(pid, service)` sends that number on
+the registration channel, which only the kernel holds. The dispatcher refuses the program's waiting and new requests and tells the server to end
+its sessions. No new system call: only the kernel can revoke today.
+**The server ends the session, not the kernel.** The other way was a kernel object that cuts a channel from outside. It would protect nothing more: a
+server that wants to go on serving a program can always do so. So a server must be trusted with what it serves, as it already is.
+**It takes away a whole service.** Taking away one folder is a change of the program's folder rules and belongs to task 14.
+**Not at the same instant.** The program may get a few more answers until the server has read the message. Nobody is told when it has taken effect;
+a "revoked" shown to a user would need that.
+**Holes closed on the way:** a program could close its dispatcher channel and keep its file session out of reach; a session number was used
+again at once, so a late message could end or hide the wrong session; the message to the server could be lost when its queue was full.
+**Checked by breaking it:** five faults in the library and one in the file server, all caught. The random test also plays servers that do not read.
+
+## 2026-12-24 — Correct the record: the dispatcher never noticed that anybody was gone
+
+**The bug (since K2):** channel status bit 0 is documented as "a message is waiting", but was also set when the peer had closed. The
+dispatcher took a peer for gone only when bit 0 was clear, so never. Dead programs stayed in its table (16 places, then every new program is
+refused), a dead server could not be replaced, and the dispatcher never slept again, because a closed channel ends every wait.
+**Why no test saw it:** the library test called `removeClient` directly, and the QEMU test killed the dispatcher right after its clients.
+**Fix:** the bit means what it says (`chReadable`). `dispserver` had the same wrong check, so the meaning was the problem, not one caller.
+**Corrects the file server entry:** "the dispatcher read its clients before its servers" was a small part of that failure; this was the cause.
+**Also:** the file server's test had a step that was skipped in silence when it could not open a session. It fails loudly now, and it was that step
+that would have shown that closed sessions were never reported.

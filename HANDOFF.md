@@ -12,4 +12,6 @@ timeout broke the disk until reboot. The human ruled that file access is by user
 C programs reach the dispatcher through `libnimix/nimix_dispatch.h`. Task 5 is done:
 the raw disk is a port held by one program (`grant disk`). Task 6 is done: `servers/files` is a
 file server in ring 3 that holds the disk and serves files on dispatcher sessions; `filetest` attacks it. It is not started at boot.
-The kernel can still start programs while the server holds the disk. Next: ROADMAP 13 (revoke a session). Waiting on the human: whether the user approves an app's permission list or the list is enough (blocks the prompt in 14), user switching and login, urgent service, `main`, S8c, V6.
+The kernel can still start programs while the server holds the disk. Task 13 is done: the kernel can take a service away
+from a running program (`khRevoke`); its sessions end at once. On the way: the dispatcher had never noticed that a program or server was
+gone; fixed. Next: ROADMAP 14, the approval store (the prompt waits for the human's answer); 9 to 12 meanwhile. Waiting on the human: whether the user approves an app's permission list or the list is enough (blocks the prompt in 14), user switching and login, urgent service, `main`, S8c, V6.

@@ -93,10 +93,10 @@ B and D come first by choice, so that windows are not built over open file acces
 | 10 | Timer finer than 10 ms (S4) | yes | a 2 ms sleep does not wait for the 10 ms tick | a 60 fps frame is 16.7 ms, so a 10 ms tick cannot pace it; audio needs it too |
 | 11 | Spike: Nim + picolibc + raylib in one program, drawing one frame (V6-0) | yes | it draws a frame on NimixOS, or we know why not | the biggest technical unknown of the render server; "no" changes its language, so find out early |
 | 12 | Compositor as a pure library: window order, overlap, damage | yes | random layouts: the incremental result equals a full redraw, pixel for pixel | the hard logic of two windows, testable on the host now, and needed whichever way the V6 decisions go |
-| 13 | Revoke a session the dispatcher has handed out | yes | after a revoke the program's next file request fails, while it is running | "until revoked" has to mean now, not after the program restarts; the dispatcher keeps no hold on a session today |
+| 13 | **DONE.** Revoke a session the dispatcher has handed out | yes | after a revoke the program's next file request fails, while it is running | "until revoked" has to mean now, not after the program restarts; the mechanism exists; nothing a user can press uses it until 14 |
 | 14 | Approval prompt and store | store yes, prompt after section 6 | first use asks; a yes survives a reboot; a revoke stops it; a program cannot draw or answer the prompt itself | this is the human's ruling of 2026-12-24 |
 
-**Order.** 1 to 6 are done. Then 13, 14 and 7. Tasks 9 to 12 do not depend on the file work, so
+**Order.** 1 to 6 and 13 are done. Then 14 and 7. Tasks 9 to 12 do not depend on the file work, so
 they fill any wait for an answer.
 
 **Left out on purpose:** the full render server, event server and WASM host (each needs decisions first); audio and network

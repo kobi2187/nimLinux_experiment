@@ -45,7 +45,7 @@ history; this file holds the CURRENT state only.
 |---|---------------|-------|----------------|
 | 1 | composable, host-testable modules | **strong** | pure libraries with host tests: handles, channels, buffers, address spaces, manifests, arena |
 | 2 | three interchangeable kernel models | **strong** (2026-11-15) | the 16-test harness AND the 39-test device suite (isolation, handles, spawn, buffers, display, input) pass on monolithic, microkernel and SASOS |
-| 3 | dispatcher as the QoS/concurrency hub | **partial** (2026-12-01) | Stage 2 (K2) runs in ring 3 over handles and is attacked in QEMU (hostile server, cheating client); the new file server (`servers/files`) is its first real service, used by a test program only; C client header done; no session revoke |
+| 3 | dispatcher as the QoS/concurrency hub | **partial** (2026-12-01) | Stage 2 (K2) runs in ring 3 over handles and is attacked in QEMU (hostile server, cheating client); the new file server (`servers/files`) is its first real service, used by a test program only; C client header done; a service can be taken away from a running program (13) |
 | 4 | CPS coroutines for servers | **weak** | the actor primitive is tested but no server uses it since the Stage 2 dispatcher is a plain state machine; decide whether this goal still stands |
 | 5 | raylib graphics + audio | strong for direct rendering | pixel-exact on NimixOS; render server (V6) and audio server not started |
 | 6 | capabilities as the only access control | **strong for input and display, weak for files** (2026-12-24) | programs, manifests and `system.pol` can no longer be written from ring 3 (stopgap, `self-grant` test), but every other file is open to every program; handles, rights, spawn, per-task spaces tested; keyboard/mouse (keylogger test) and the screen (overlay test) are capability-only. Still ambient: `chanSend`, the remaining event topics, the file system calls; the shell holds every right |
@@ -69,11 +69,12 @@ history; this file holds the CURRENT state only.
 | f | **Sound through an audio server** (440 Hz tone via a session) | V10 (needs K3) | K3 |
 
 ## Next in order
-ROADMAP section 5: 1 to 6 are done; 13, 14, 7; 9 to 12 fill any wait for an answer.
+ROADMAP section 5: 1 to 6 and 13 are done; 14 (the store; the prompt waits for an answer), 7; 9 to 12 fill any wait for an answer.
 
 ## Process log (AGENTS.md experiment; see AGENTS.md, last section)
 | session | rediscovered facts | pushes without gate | test-fault reds | human repeats | ORIENT lines | runtime-only bugs a static check could catch |
 |---------|-------------------|---------------------|-----------------|---------------|--------------|------|
+| 2026-12-24 (ROADMAP 13) | 0 | 0 | 0 | 0 | not counted | 1 (a "message waiting" bit that was also set for "peer closed", unnoticed since K2) |
 | 2026-12-24 (ROADMAP 6) | 0 | 0 | 0 | 0 | not counted | 0 |
 | 2026-12-24 (ROADMAP 3 and 4) | 0 | 1 (the gate ran, but on programs built before the change; the Makefile now always rebuilds them) | 0 | 0 | not counted | 1 (an array copied before it was filled) |
 | 2026-11-17 (K3, display port, guard page) | 0 | 0 | 4 (spawntest's `display`, the `read` return, the wait right, isotest's offset) | 3 (never assume a decision; questions in the template; ask in plain words) | ~600 | 2 (PS/2 topics still published; a stale offset the guard exposed) |
