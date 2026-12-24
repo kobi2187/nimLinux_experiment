@@ -79,6 +79,12 @@ tsc clock + time page; keymap; term/vt, gfx, fonts; display checks and modes; sy
 dispatcher logic (priority queue, QoS policy, strict wire decode); picolibc build; libnimix; the raylib
 bridge (direct and remote); the pointer and keymap helpers; the handle table and channel library (S1, S2).
 
+### Known bugs
+- **virtio-blk gives up on a slow disk** (found 2026-12-24; older than K2). `drivers/virtio/virtio_blk.nim:31` bounds the wait by
+  5,000,000 loop turns, not by time, so a slow host disk reads as "request timed out" and a program silently fails to load ("could not
+  start keylog or keyclient", seen once on a freshly restarted machine). Reproduce: add `throttling.iops-total=20` to the QEMU disk.
+  Fix: a deadline in time; and decide what happens to an abandoned request, because the device may still write its buffer later.
+
 ### Counts
 Done as designed (structure): S1 S2 (libraries) S5 S7 S9. Scaffold to replace: 10 items (ARCHITECTURE §0).
 Left: S2k S3 S4 S5b S6 S8 K1 K2 K3 M ports V1-V5 C2-C5.
