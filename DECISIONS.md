@@ -2860,3 +2860,23 @@ because a refused file call also empties the cache; `disktest wipe` was added fo
 **Cost:** 4.5 KB static memory (the port's event queue, unused for a disk, as for the display), 4 KB code.
 **Correct the record:** the C tests of the libnimix headers (`tests/libnimix/test_*.c`) were not run by any make target or by CI, though the headers
 said "host-tested". They all passed when run, and `make test` now runs them with ASan and UBSan.
+
+## 2026-12-24 — File server behind the dispatcher (ROADMAP 6a, V2)
+
+**Built:** `servers/files/`: paths and folder rules (`file_path.nim`), messages (`file_wire.nim`), FatFs over the disk port (`fat.nim`,
+`diskio_port.c`), the ring-3 program. FatFs is the copy we already have; nothing new was taken in.
+**Paths are refused, never repaired.** `..`, `\`, `:`, control characters, trailing dots and spaces, and names outside ASCII are refused, because
+FatFs reads several of them as something else than we checked. Consequence: files with accented or non-Latin names cannot be opened
+through this server until FatFs is set to UTF-8.
+**Who may use what is NOT decided here.** The server takes folder rules as its start argument ("read:/docs change:/docs/out") and applies them to every
+session. Without an argument nobody may touch anything. The approval store (ROADMAP 14) will supply them per program. Programs,
+manifests and `system.pol` can never be changed through it, whatever the rules say.
+**New syscall `nimixBufSize(handle, write)`:** a server that is lent a buffer had no way to learn its size or whether it may write to it. Believing
+the sender lets any client crash the server.
+**Found by the test:** the dispatcher read its clients before its servers, so it opened a session with a server that had just died. Servers now go
+first. A server can still die right after a session is opened, so the promise to a client is: refused at once, or `unavailable` at the first request.
+**Checked by breaking it:** without the rule check, with the client's word for the buffer size, and without returning buffers, `test_files` fails
+each time. The path rules are compared with a model of how FatFs reads a path, over 300,000 random paths.
+**Limits:** one request at a time per server, 30 sessions, whole requests block the others; no open files, so nothing is left half done between
+requests; new files get a fixed date (no clock wired in). While it runs, no program can be started from disk (6b).
+**Cost:** no new static memory in the kernel beyond the shell test's few handles.

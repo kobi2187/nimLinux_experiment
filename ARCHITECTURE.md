@@ -162,7 +162,8 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 |--------|------|--------|-------|
 | ping_server | `servers/ping/` | BUILT | IPC demo — proves full stack |
 | dispatch_server | `servers/dispatch/` | PARTIAL | **Stage 2 (K2) BUILT**: pure state machine `dispatch2.nim` (access sets from manifests, correlation, QoS ceiling, per-client quotas, per-service queues, sessions), strict MsgPack `mp_strict.nim`, launcher introduction `dispatch_reg.nim`, ring-3 program over handles (`dispatch_server_elf.nim`); attacked in QEMU (`dispatchtest`). Not yet in any real app's path: the file server still speaks the old protocol (V2); no C client header; no session revoke |
-| fs_server | `servers/fs/` | BUILT | ELF; owns `fs`; request `topic\0path\0` → event reply (≤508 B inline) |
+| File server | `servers/files/`, client `apps/nim/nimixos/files_api.nim` | BUILT (not started at boot yet) | ring 3, grants `serve-files` + `disk`; FatFs over the disk port. One MsgPack request shape on a dispatcher session: stat, read, list, replace, append, make folder, remove; contents in a buffer the client lends. Folder rules (`file_path.nim`) decide what a session may read or change; for now they come from whoever starts the server |
+| fs_server | `servers/fs/` | BUILT, to be retired | ELF; owns `fs`; request `topic\0path\0` → event reply (≤508 B inline) |
 | input_server | — | PLANNED | IRQ1 PS2 → key events → event_server |
 | log_server | — | PLANNED | ring buffer, queryable |
 | roster_server | — | PLANNED | tracks running apps (name, pid, cap) |
@@ -368,3 +369,4 @@ monolithic model may still link a server in.
 | 2026-12-24 | File access will be by user approval, revocable while a program runs (was: fixed at spawn); the dispatcher must be able to revoke a session. Ring-3 writes to programs, manifests and policy are refused by name (`fs/protected_names.nim`, stopgap) | DECISIONS.md 2026-12-24 |
 | 2026-12-24 | The dispatcher's messages have one definition, `servers/dispatch/dispatch_wire.nim` (it was split between dispatch2.nim and dispatch_api.nim). `make gen-contract` also writes `libnimix/nimix_dispatch_contract.h`; C programs use `libnimix/nimix_dispatch.h` | DECISIONS.md, C header for the dispatcher |
 | 2026-12-24 | The disk is a device port (`pkDisk`); new port status `psIoError`; new grant `disk`. The C header tests in `tests/libnimix/` now run in `make test` | DECISIONS.md, Disk port |
+| 2026-12-24 | New file server `servers/files` behind the dispatcher, beside the old `servers/fs` (named channel), which goes away with its users. New syscall 54 `nimixBufSize`. The dispatcher looks at servers before clients | DECISIONS.md, File server |

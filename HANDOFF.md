@@ -10,4 +10,6 @@ K2 merged to `master` in PR #14; the demo output follows in its own PR. `ROADMAP
 timeout broke the disk until reboot. The human ruled that file access is by user approval, remembered until revoked. Task 3 is done:
 `leaktest` found that killed programs were never cleaned up, now fixed. Task 4 is done:
 C programs reach the dispatcher through `libnimix/nimix_dispatch.h`. Task 5 is done:
-the raw disk is a port held by one program (`grant disk`). Next: ROADMAP 6, 13. Waiting on the human: whether the user approves an app's permission list or the list is enough (blocks the prompt in 14), user switching and login, urgent service, `main`, S8c, V6.
+the raw disk is a port held by one program (`grant disk`). Task 6a is done: `servers/files` is a
+file server in ring 3 that holds the disk and serves files on dispatcher sessions; `filetest` attacks it. It is not started at boot, and
+while it runs no program can be started from disk. Next: ROADMAP 6b (start programs through it), then 13. Waiting on the human: whether the user approves an app's permission list or the list is enough (blocks the prompt in 14), user switching and login, urgent service, `main`, S8c, V6.

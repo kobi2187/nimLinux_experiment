@@ -10,7 +10,7 @@ The June version is `docs/archive/ROADMAP.2026-06-23.md`; its milestones no long
 |---|------------------|-------|-----|
 | 1 | Modules testable on the host | strong | the state-heavy parts are pure libraries with property or model tests |
 | 2 | Three kernels from one codebase | strong | the 44-test device suite passes on monolithic, microkernel and SASOS (2026-12-24) |
-| 3 | Dispatcher as the hub | partial | it works and is attacked in tests, but no real service goes through it |
+| 3 | Dispatcher as the hub | partial | the new file server is its first real service (task 6); so far only a test program uses it |
 | 4 | CPS coroutines for servers | weak | no server uses them since the Stage 2 dispatcher became a plain state machine |
 | 5 | Raylib graphics and audio | half | direct drawing works; no windows, no audio server |
 | 6 | Capabilities as the only access control | weak for files | keyboard and screen are closed; ordinary files are open to every program |
@@ -86,7 +86,7 @@ B and D come first by choice, so that windows are not built over open file acces
 | 3 | **DONE.** Death cleanup: handles, channels, sessions (S6) | yes | a leak test starts and kills programs many times; every table returns to its starting count | servers stay up while clients come and go; a small leak per client ends in a full table |
 | 4 | **DONE.** Generate a C header for the dispatcher messages | yes | the C side passes the same test vectors as the Nim side | C programs cannot talk to the dispatcher yet, and `libnimix/fs.c` must (task 7) |
 | 5 | **DONE.** Block device port (M3), same pattern as keyboard and display | yes | only the holder can read sectors; an attacker without it cannot | the file server needs the disk without the kernel's file code; needs 1 |
-| 6 | File server behind the dispatcher (V2) | yes | a client reads through it; `../` escapes fail; a dead server gives "unavailable" | the first real test of the dispatcher design; faults are cheapest to find with one service |
+| 6 | **6a DONE:** file server behind the dispatcher (V2). **6b next:** the kernel starts programs through it, because while the server holds the disk no program can be started | yes | a client reads through it; `../` escapes fail; a dead server gives "unavailable" (6a). `ls` starts while the server runs, and still starts after the server died (6b) | the first real test of the dispatcher design; faults are cheapest to find with one service |
 | 7 | Move `libnimix`, `ls`, `cat` to the file service, then remove the file syscalls | after 14 | a program without an approval cannot open anything | this is the actual fix; task 2 is only a stopgap, and reading is still open until this lands |
 | 8 | Remove the named channels (`chanSend`) and the open `kill` call (any program can kill any other today), after moving or retiring their users (old file server, audio, ping) | yes | the syscalls are gone and `abifuzz` confirms it | any program can post to any named server; leftover old paths get copied |
 | 9 | Run a woken program immediately (S4) | yes | a test counts zero timer ticks between wake and run | every request through a server waits up to 10 ms per hop; a key press makes several hops and the budget is 33 ms |
@@ -96,7 +96,7 @@ B and D come first by choice, so that windows are not built over open file acces
 | 13 | Revoke a session the dispatcher has handed out | yes | after a revoke the program's next file request fails, while it is running | "until revoked" has to mean now, not after the program restarts; the dispatcher keeps no hold on a session today |
 | 14 | Approval prompt and store | store yes, prompt after section 6 | first use asks; a yes survives a reboot; a revoke stops it; a program cannot draw or answer the prompt itself | this is the human's ruling of 2026-12-24 |
 
-**Order.** 1 to 5 are done. Then 6, 13, 14 and 7. Tasks 9 to 12 do not depend on the file work, so
+**Order.** 1 to 5 and 6a are done. Then 6b, 13, 14 and 7. Tasks 9 to 12 do not depend on the file work, so
 they fill any wait for an answer.
 
 **Left out on purpose:** the full render server, event server and WASM host (each needs decisions first); audio and network
