@@ -69,7 +69,7 @@ history; this file holds the CURRENT state only.
 | f | **Sound through an audio server** (440 Hz tone via a session) | V10 (needs K3) | K3 |
 
 ## Next in order
-ROADMAP section 5: 1, 2 and 3 are done; 4, 5, 6, 13, 14, 7; 9 to 12 fill any wait for an answer.
+ROADMAP section 5: 1 to 4 are done; 5, 6, 13, 14, 7; 9 to 12 fill any wait for an answer.
 
 ## Process log (AGENTS.md experiment; see AGENTS.md, last section)
 | session | rediscovered facts | pushes without gate | test-fault reds | human repeats | ORIENT lines | runtime-only bugs a static check could catch |

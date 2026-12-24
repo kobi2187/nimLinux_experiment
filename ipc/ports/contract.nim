@@ -37,7 +37,7 @@ proc cStruct(T: typedesc[object]): string =
   result.add "} " & cn & ";\n"
   result.add "_Static_assert(sizeof(" & cn & ") == " & $sizeof(T) & ", \"" & cn & " must match its Nim type\");\n\n"
 
-proc cEnum(E: typedesc[enum]): string =
+proc cEnum*(E: typedesc[enum]): string =
   result = "enum {  /* " & name(E) & " */\n"
   for e in E: result.add "    NIMIX_" & name(E) & "_" & $e & " = " & $ord(e) & ",\n"
   result.add "};\n\n"

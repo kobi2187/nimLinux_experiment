@@ -713,6 +713,10 @@ proc cmdDispatchtest() =
   if srv.slot < 0 or rogue.slot < 0: fail("the servers did not start")
   let settle = pitTicks() + 50
   while pitTicks() < settle: sti(); hlt()
+  # the C client first: the Nim client stops the file server when it is done
+  let ccl = launchProgram("cdispclient.elf", "")
+  if ccl.slot < 0: fail("the C client did not start")
+  elif not waitTaskGone(ccl.slot, ccl.pid, 3000): fail("the C client did not finish")
   let cl = launchProgram("dispclient.elf", "")
   if cl.slot < 0: fail("the client did not start")
   elif not waitTaskGone(cl.slot, cl.pid, 3000): fail("the client did not finish")

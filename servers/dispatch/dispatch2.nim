@@ -26,8 +26,8 @@
 ##  * every accepted request gets exactly one reply: the answer, or a loud failure (timeout, server gone).
 ## Static arrays only; the sizes are tunables, not structure.
 
-import priority_queue, qos_policy, mp_strict, dispatch_reg
-export RequestClass, ServiceKind
+import priority_queue, qos_policy, mp_strict, dispatch_reg, dispatch_wire
+export RequestClass, ServiceKind, Status, MaxBody, MsgBytes
 
 const
   MaxClients*          = 16
@@ -36,8 +36,6 @@ const
   MaxSessions*         = 32
   MaxSessionsPerClient* = 4
   ServerWindow*        = 8       ## requests in flight to one service
-  MaxBody*             = 160     ## bytes of body; with the header it fits one 256-byte channel message
-  MsgBytes*            = 256
   MaxOut*              = 192
   AgingInterval*       = 50'u64  ## ticks between aging passes
   ## Ticks (100 Hz) a request may stay alive per class before the client is told stTimeout.
@@ -47,19 +45,11 @@ type
   ClientId* = distinct uint8      ## the badge the kernel stamps on this client's messages
   SessionId* = distinct uint16
 
-  Status* = enum
-    ## Wire numbers: the order is the contract (stOk = 0).
-    stOk, stBadMessage, stNoService, stDenied, stBusy, stTimeout, stUnavailable, stTooMany
-
   PeerKind* = enum peClient, peServer
   Peer* = object
     case kind*: PeerKind
     of peClient: client*: ClientId
     of peServer: service*: ServiceKind
-
-  Tag = enum
-    tgNone = 0, tgCall = 1, tgOpen = 2, tgReply = 3, tgOpened = 4, tgRequest = 5, tgSessionOpen = 6,
-    tgAnswer = 7, tgSessionClosed = 8
 
   Carry* = enum
     ## A handle the glue attaches to this outgoing message (the glue made the channel pair).

@@ -2816,3 +2816,15 @@ the order, or made the other program's characters skip the screen. Now one step 
 mismatches (2 of 86 before), which alone would be too few to prove it.
 **Lesson:** when a fault is fixed in one driver, look for the same loop in the others. virtio-snd has it too (open, in BACKLOG); virtio-net does not.
 **Static memory:** 8 bytes.
+
+## 2026-12-24 — C header for the dispatcher (ROADMAP 4)
+
+**Built:** `libnimix/nimix_dispatch.h`, about 170 lines, for clients and servers. The numbers are generated from the Nim enums; the reading and
+writing is written by hand. Generating that part would need a description language, which the human ruled out for K1 ("keep simple
+machinery"). A MsgPack library for C was not taken: we accept five forms of it, strictly, and everything else must be refused.
+**How the two sides are kept equal:** `tests/test_dispatch_c.nim` links the C header into a Nim program and compares them directly: the same
+arguments give the same bytes, and about 40,000 damaged messages are judged alike. No vector file is needed. A fault put in on purpose
+showed that a too long body was not covered (in C that is a write past the array); that case is in the test now.
+**Changed on the way:** both sides now keep a handle only from a session message and close any other. Before, the Nim side kept the first handle of
+any message, so one attached to a bad message leaked.
+**Proven in QEMU:** `cdispclient` (C) runs in `dispatchtest` before the Nim client. **Static memory:** none in the kernel.
