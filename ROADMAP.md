@@ -13,13 +13,10 @@ The June version is `docs/archive/ROADMAP.2026-06-23.md`; its milestones no long
 | 3 | Dispatcher as the hub | partial | it works and is attacked in tests, but no real service goes through it |
 | 4 | CPS coroutines for servers | weak | no server uses them since the Stage 2 dispatcher became a plain state machine |
 | 5 | Raylib graphics and audio | half | direct drawing works; no windows, no audio server |
-| 6 | Capabilities as the only access control | **broken by the file calls** | keyboard and screen are closed; files are open to every program, including the files that decide grants |
+| 6 | Capabilities as the only access control | weak for files | keyboard and screen are closed; ordinary files are open to every program |
 
-**Two problems found while writing this (2026-12-24), both reproduced in QEMU:**
-- **A program with no grants can give itself any grant this launcher knows.** `kernel/abi/nimix_abi_fs.nim` does not check who
-  is calling. A test program wrote its own `.mf` and rewrote `system.pol`; its next start was given `spawn display input`.
-- **One slow disk request breaks the disk until reboot.** After a timeout, `drivers/virtio/virtio_blk.nim` pairs each new
-  request with the previous one's completion. Every later read failed (`status=255`), even after the disk was fast again.
+**Two defects found while writing this, both fixed 2026-12-24 (tasks 1 and 2):** a program with no grants could rewrite its own
+manifest and `system.pol` and be granted `spawn display input` on its next start; and one disk timeout broke the disk until reboot.
 
 ## 2. Milestones
 
@@ -66,7 +63,7 @@ graph TD
   MF --> MI
 ```
 
-Longest chain: 1 → 5 → 6 → 13 → 14 → 7 → V6 → E → F → I. The strict technical needs of V6 are the dispatcher and the ports, which exist;
+Longest chain: 5 → 6 → 13 → 14 → 7 → V6 → E → F → I. The strict technical needs of V6 are the dispatcher and the ports, which exist;
 B and D come first by choice, so that windows are not built over open file access and 10 ms delays.
 
 ## 4. Impact: what matters most
@@ -84,8 +81,8 @@ B and D come first by choice, so that windows are not built over open file acces
 
 | # | task | alone? | done when | why it is worth doing |
 |---|------|--------|-----------|-----------------------|
-| 1 | Fix the disk timeout: wait by time; reset or drain the queue after giving up, so a late answer is never matched to a new request | yes | a QEMU test chokes the disk, frees it, and reads correctly afterwards | one slow moment kills the disk until reboot, and it can fail any test at random |
-| 2 | Refuse ring-3 writes to `system.pol`, `*.mf` and program files | yes | a QEMU attacker with no grants stays at `grants: none` on its second start | any program can become fully privileged today; a small stopgap closes that while 5 to 7 are built |
+| 1 | **DONE.** Fix the disk timeout: wait by time; reset or drain the queue after giving up, so a late answer is never matched to a new request | yes | a QEMU test chokes the disk, frees it, and reads correctly afterwards | one slow moment killed the disk until reboot, and could fail any test at random |
+| 2 | **DONE.** Refuse ring-3 writes to `system.pol`, `*.mf` and program files | yes | a QEMU attacker with no grants stays at `grants: none` on its second start | any program could give itself every grant; a small stopgap closes that while 5 to 7 are built |
 | 3 | Death cleanup: handles, channels, sessions (S6) | yes | a leak test starts and kills programs many times; every table returns to its starting count | servers stay up while clients come and go; a small leak per client ends in a full table |
 | 4 | Generate a C header for the dispatcher messages | yes | the C side passes the same test vectors as the Nim side | C programs cannot talk to the dispatcher yet, and `libnimix/fs.c` must (task 7) |
 | 5 | Block device port (M3), same pattern as keyboard and display | yes | only the holder can read sectors; an attacker without it cannot | the file server needs the disk without the kernel's file code; needs 1 |
@@ -99,7 +96,7 @@ B and D come first by choice, so that windows are not built over open file acces
 | 13 | Revoke a session the dispatcher has handed out | yes | after a revoke the program's next file request fails, while it is running | "until revoked" has to mean now, not after the program restarts; the dispatcher keeps no hold on a session today |
 | 14 | Approval prompt and store | after section 6 | first use asks; a yes survives a reboot; a revoke stops it; a program cannot draw or answer the prompt itself | this is the human's ruling of 2026-12-24 |
 
-**Order.** 1 and 2 first: they are defects. Then 3, 4 and 5, then 6, 13, 14 and 7. Tasks 9 to 12 do not depend on the file work, so
+**Order.** 1 and 2 are done. Then 3, 4 and 5, then 6, 13, 14 and 7. Tasks 9 to 12 do not depend on the file work, so
 they fill any wait for an answer.
 
 **Left out on purpose:** the full render server, event server and WASM host (each needs decisions first); audio and network

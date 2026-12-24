@@ -11,7 +11,8 @@ history; this file holds the CURRENT state only.
   **Never bare `make`** (its default target opens an interactive QEMU).
 - Gate before any push: all four test targets green, run once and alone (AGENTS.md, VERIFY). CI parity (`test-asan`, `test-valgrind`, `test-wasm`, `test-v2`) was re-run clean on 2026-12-01 in the rebuilt container (meson installed now).
 - 2026-11-24: the container was recreated and the toolchain reinstalled (Nim at `/opt/nimtc`, QEMU, grub, mtools, meson, clang, wasi-libc, msgpack4nim); as of 2026-12-01 every gate target and CI-parity target passes there. A fresh container needs the same steps again (no setup script yet).
-- Last gate (2026-12-24, dc58771): `test`, `test-qemu-models`, `test-structured` pass; devices 44/44 on all three kernels. Sanitizers, valgrind, arc, wasm, v2: last run on 88ae9d8.
+- 2026-12-24: new container again; the steps in `.github/workflows/test.yml` (apt, Nim to `/opt/nimtc`, nimble, submodules, pip) are enough to rebuild the toolchain.
+- Last full gate before the two defect fixes (2026-12-24, dc58771): `test`, `test-qemu-models`, `test-structured` pass; devices 44/44 on all three kernels. Sanitizers, valgrind, arc, wasm, v2: last run on 88ae9d8.
 
 ## Awaiting human (decisions only the human can make; **unanswered means OPEN: nothing is built on a recommendation**)
 | asked | question | blocks | my recommendation (NOT a decision) |
@@ -46,7 +47,7 @@ history; this file holds the CURRENT state only.
 | 3 | dispatcher as the QoS/concurrency hub | **partial** (2026-12-01) | Stage 2 (K2) runs in ring 3 over handles and is attacked in QEMU (hostile server, cheating client); no real service goes through it yet (the file server still speaks the old protocol), no C client header, no session revoke |
 | 4 | CPS coroutines for servers | **weak** | the actor primitive is tested but no server uses it since the Stage 2 dispatcher is a plain state machine; decide whether this goal still stands |
 | 5 | raylib graphics + audio | strong for direct rendering | pixel-exact on NimixOS; render server (V6) and audio server not started |
-| 6 | capabilities as the only access control | **strong for input and display, BROKEN by the file calls** (2026-12-24) | any program can rewrite `system.pol` and its own manifest and so gain grants (BACKLOG, Known bugs); handles, rights, spawn, per-task spaces tested; keyboard/mouse (keylogger test) and the screen (overlay test) are capability-only. Still ambient: `chanSend`, the remaining event topics, the file system calls; the shell holds every right |
+| 6 | capabilities as the only access control | **strong for input and display, weak for files** (2026-12-24) | programs, manifests and `system.pol` can no longer be written from ring 3 (stopgap, `self-grant` test), but every other file is open to every program; handles, rights, spawn, per-task spaces tested; keyboard/mouse (keylogger test) and the screen (overlay test) are capability-only. Still ambient: `chanSend`, the remaining event topics, the file system calls; the shell holds every right |
 
 **2. Leaves I do on my own**: ROADMAP section 5, every row marked "yes", in the order given there.
 
@@ -67,7 +68,7 @@ history; this file holds the CURRENT state only.
 | f | **Sound through an audio server** (440 Hz tone via a session) | V10 (needs K3) | K3 |
 
 ## Next in order
-ROADMAP section 5: 1 (disk timeout), 2 (protect policy files), 3, 4, 5, 6, 7; 9 to 12 fill any wait for an answer.
+ROADMAP section 5: 1 and 2 are done; 3, 4, 5, 6, 13, 14, 7; 9 to 12 fill any wait for an answer.
 
 ## Process log (AGENTS.md experiment; see AGENTS.md, last section)
 | session | rediscovered facts | pushes without gate | test-fault reds | human repeats | ORIENT lines | runtime-only bugs a static check could catch |

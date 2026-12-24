@@ -2753,3 +2753,15 @@ approvals belong to the active user's token set; system files are never offered 
 program, so the dispatcher needs to be able to revoke a session (left out of K2).
 **Still OPEN:** what one approval covers (file, folder, or the user picks); whether a "no" is remembered; whether approvals extend to the
 other grants (screen, keyboard, network). Nothing is built on any of these.
+
+## 2026-12-24 — Two defects fixed: self-given grants, and the disk that stayed broken
+
+**Self-given grants.** `abiFsWrite` now refuses programs, manifests and policy (`fs/protected_names.nim`, pure, host-tested). It is a
+filter on names, so it must read a path exactly as FatFs does (both separators, trailing dots, spaces and separators, control characters
+that end a path, 8.3 aliases). On the old kernel the test program got through with spellings a plain comparison would miss. A stopgap:
+the file syscalls do not know the caller, and reads stay open, until files move behind the file server.
+**The disk.** The wait is now 5 s of time instead of 5,000,000 loop turns. After it the driver resets the device and gives it an empty
+queue, so a late answer cannot be matched to the next request or written into a reused buffer. If the reset fails the disk is switched
+off visibly. No change to the frozen transport interface. Both QEMU tests fail on the previous kernel.
+**Cost:** a stuck disk blocks for 5 s per attempt, and the shell tries three names. No static memory added.
+**Built, not adopted:** both are under 100 lines inside our own modules.

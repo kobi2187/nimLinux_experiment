@@ -17,6 +17,7 @@ import ../../core/debug
 import ../../core/types
 import ../../mm/region_allocator
 import ../../mm/device_mmio
+import ../tsc
 
 const
   VirtioBlkDevice* = 0x1001'u16
@@ -28,7 +29,9 @@ const
   BlkStatusIoErr*  = 1'u8
   BlkStatusUnsupp* = 2'u8
   PciRegIrqLineBlk = 0x3C'u8
-  SpinMaxIter      = 5_000_000
+  RequestDeadlineNs = 5_000_000_000'u64
+    ## How long a request may take. Time, not loop turns: a busy host can stall its disk for a second or two.
+  SpinMaxIter      = 5_000_000   ## the bound when the clock is not calibrated (tscReady() is false)
 
 type
   BlkReqHdr* {.packed.} = object
@@ -128,10 +131,14 @@ proc blkReadCap(base: uint64): uint64 =
   uint64(lo) or (uint64(hi) shl 32)
 
 proc blkSpinUsed(vq: var Virtqueue): bool =
+  let timed = tscReady()
+  let start = if timed: tscNanos() else: 0'u64
   var i = 0
   while vq.lastUsed == usedIdx(vq):
     inc i
-    if i >= SpinMaxIter: return false
+    if timed:
+      if tscNanos() - start > RequestDeadlineNs: return false
+    elif i >= SpinMaxIter: return false
   true
 
 proc blkConsumeUsed(vq: ptr Virtqueue): bool =
@@ -238,6 +245,30 @@ proc virtioBlkInit*(): bool =
   ## Try the modern virtio-pci transport first, then fall back to legacy MMIO.
   virtioBlkInitPci() or virtioBlkInitMmio()
 
+# ── Recovery after a timeout ──────────────────────────────────────────────────
+
+proc blkRestartQueue(): bool =
+  ## Reset the device, then give it an empty queue. The order matters: a reset device no longer touches our
+  ## memory (virtio 1.0 §2.1.2), so only after it may the rings and the request buffer be reused.
+  if gVirtioBlk.usePci:
+    if not gVirtioBlk.transport.negotiate(0'u64): return false       # writes status 0 (reset) first
+    gVirtioBlk.queue = virtqueueInitNoWire(0, gVirtioBlk.queueMem)
+    return gVirtioBlk.transport.queueSetup(0'u16, translatePhys(gVirtioBlk.queueMem))
+  if not blkNegotiate(gVirtioBlk.mmioBase): return false
+  gVirtioBlk.queue = virtqueueInit(gVirtioBlk.mmioBase, 0, gVirtioBlk.queueMem)
+  blkFinaliseStatus(gVirtioBlk.mmioBase)
+  true
+
+proc blkAbandonRequest() =
+  ## The device did not answer in time. Without a reset its late answer would be taken for the answer to the
+  ## NEXT request (every request after it is then one behind, until reboot), and it could still write the shared
+  ## buffer. If the device cannot be restarted the disk is refused from here on, visibly.
+  if blkRestartQueue():
+    klog(llWarn, "virtio-blk: device reset after a timeout")
+  else:
+    gVirtioBlkReady = false
+    klog(llError, "virtio-blk: reset failed; the disk is off")
+
 # ── Read / Write ──────────────────────────────────────────────────────────────
 
 proc virtioBlkRW(sector: uint64; buf: pointer; write: bool): bool =
@@ -273,6 +304,7 @@ proc virtioBlkRW(sector: uint64; buf: pointer; write: bool): bool =
   if not blkConsumeUsed(vq):
     when defined(virtioTrace):  # -d:virtioTrace: per-request trace
       earlyPutString("[TRACE blkRW] SPIN TIMED OUT — device never advanced used.idx\n")
+    blkAbandonRequest()
     return false
   when defined(virtioTrace):  # -d:virtioTrace: per-request trace
     earlyPutString("[TRACE blkRW] used ring advanced, status="); earlyPutInt(int64(b.stat[])); earlyPutString("\n")

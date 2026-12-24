@@ -80,14 +80,10 @@ dispatcher logic (priority queue, QoS policy, strict wire decode); picolibc buil
 bridge (direct and remote); the pointer and keymap helpers; the handle table and channel library (S1, S2).
 
 ### Known bugs
-- **Any program can give itself grants** (found 2026-12-24, reproduced in QEMU). `kernel/abi/nimix_abi_fs.nim` has no caller check, so a
-  program with no manifest wrote its own `.mf` and `system.pol`; its next start got `spawn display input`. Stopgap: ROADMAP task 2.
-  Fix: V2 (tasks 5 to 7).
-- **One disk timeout breaks the disk until reboot** (found 2026-12-24; older than K2). `drivers/virtio/virtio_blk.nim:31` bounds the
-  wait by 5,000,000 loop turns, not time. After giving up, `lastUsed` stays one behind, so each new request is paired with the previous
-  completion: every later read failed with `status=255` even after the disk was fast again. By reading the code (not reproduced), the
-  reused buffer could also put wrong data on disk during a write. Reproduce: QMP `block_set_io_throttle` iops=1, read, then iops=0.
-  ROADMAP task 1.
+- FIXED 2026-12-24: a program could write its own manifest and `system.pol` (stopgap `fs/protected_names.nim`; QEMU `self-grant`). Still open
+  until V2: every ring-3 program can read every file and write every ordinary one.
+- FIXED 2026-12-24: one virtio-blk timeout broke the disk until reboot (5 s deadline, then a device reset; QEMU `slow-disk`). Left: the
+  shell reports a failed read as "no such program", and a stuck disk is waited for by spinning.
 - **`khGrant: first handle is not the bootstrap value`** is logged when a program gets several grants (seen with `spawn display input`).
   Not investigated.
 

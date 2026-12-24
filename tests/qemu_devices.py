@@ -824,6 +824,54 @@ def test_spawn(tmp, iso, bios) -> list:
     return results
 
 
+def test_self_grant(tmp, iso, bios) -> list:
+    """A program with no manifest tries to write one, to rewrite system.pol and to replace a program. Every
+    write is refused, an ordinary file still works, and its second start is granted nothing."""
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
+    try:
+        for start in ("first", "second"):
+            mark = len(g.out)
+            g.type("selfgrant")
+            done = g.wait("selfgrant: all refused", 40, mark) or g.wait("selfgrant: FAILED", 1, mark)
+            out = g.text(mark)
+            assert done and "selfgrant: all refused" in out, f"{start} start: " + out[-700:]
+            assert "launcher: selfgrant.elf grants: none" in out, f"{start} start was granted something: " + out[-700:]
+        return [("self-grant", True, "a program cannot write its manifest, the policy or a program; still no grants on restart")]
+    except Exception as e:                     # noqa: BLE001
+        return [("self-grant", False, str(e))]
+    finally:
+        g.close()
+
+
+def test_slow_disk(tmp, iso, bios) -> list:
+    """The host's disk stops answering, then comes back. While it is stuck a program fails to load, loudly; the
+    driver resets the device, so afterwards the same program loads and runs (it used to stay broken until reboot,
+    each request being matched with the previous one's answer)."""
+    def throttle(bps):
+        g.qmp.execute("block_set_io_throttle", device="d0", bps=bps, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+
+    def load(want, timeout):
+        mark = len(g.out)
+        g.type("isotest own")
+        assert g.wait(want, timeout, mark), f"no '{want}': " + g.text(mark)[-700:]
+
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
+    try:
+        load("isotest: own region and buffer ok", 30)
+        throttle(1)                            # one byte a second: a 512-byte sector never arrives in time
+        mark = len(g.out)
+        load("no such program", 60)            # the shell gave up on every name it tries
+        assert "virtio-blk: device reset after a timeout" in g.text(mark), "no reset: " + g.text(mark)[-700:]
+        throttle(0)
+        for _ in range(3):
+            load("isotest: own region and buffer ok", 30)
+        return [("slow-disk", True, "a stuck disk fails loudly, is reset, and works again afterwards")]
+    except Exception as e:                     # noqa: BLE001
+        return [("slow-disk", False, str(e))]
+    finally:
+        g.close()
+
+
 def test_dispatcher(tmp, iso, bios) -> list:
     """K2: the dispatcher over handles. `dispatchtest` starts the dispatcher, a file server (serve-files),
     a hostile network server (serve-net, floods forged answers and session closes) and a client
@@ -1047,6 +1095,8 @@ def main():
             results += test_channels(tmp, a.iso, a.bios)
             results += test_isolation(tmp, a.iso, a.bios)
             results += test_spawn(tmp, a.iso, a.bios)
+            results += test_self_grant(tmp, a.iso, a.bios)
+            results += test_slow_disk(tmp, a.iso, a.bios)
             results += test_dispatcher(tmp, a.iso, a.bios)
             results += test_keyboard_isolation(tmp, a.iso, a.bios)
             results += test_display_isolation(tmp, a.iso, a.bios)
