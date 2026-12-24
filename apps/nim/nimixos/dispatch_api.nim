@@ -34,6 +34,15 @@ proc write(h: uint32; buf: openArray[byte]): int =
 
 proc writeRaw*(h: uint32; buf: openArray[byte]): int = write(h, buf)
 
+proc writeWith*(h: uint32; buf: openArray[byte]; buffer, how: uint32): int =
+  ## A message with one buffer attached: how = 1 given away, 2 lent, 3 shared; 0 = `buffer` is another kind of handle.
+  ## buffer = 0: nothing attached.
+  if buffer == 0: return write(h, buf)
+  var sl: SendList
+  sl.n = 1
+  sl.ent[0] = SendEnt(h: buffer, rights: if how == 0: 0x23'u32 else: 0, kind: how)
+  int(nimixChanWrite(h, unsafeAddr buf[0], buf.len.cint, addr sl))
+
 proc readRaw*(h: uint32; buf: var openArray[byte]; info: var Info): int =
   ## A plain message on a session channel (no dispatcher framing). 0 on success, negative otherwise.
   int(nimixChanRead(h, addr buf[0], buf.len.cint, addr info))

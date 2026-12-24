@@ -25,6 +25,7 @@ static int _errno_stub;
 int* __errno_location(void) { return &_errno_stub; }
 char* strerror(int e) { (void)e; return (char*)""; }
 size_t strlen(const char* s) { size_t n=0; while(s[n]) n++; return n; }
+char* strchr(const char* s, int c) { for (;; s++) { if (*s == (char)c) return (char*)s; if (!*s) return 0; } }
 void exit(int code) { (void)code; while(1); }
 
 void* memset(void* s, int c, size_t n) {

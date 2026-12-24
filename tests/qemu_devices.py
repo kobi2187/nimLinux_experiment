@@ -1076,6 +1076,68 @@ def test_disk_port(tmp, iso, bios) -> list:
         g.close()
 
 
+def test_files(tmp, iso, bios) -> list:
+    """V2: files through the file server. The server (grants: serve-files, disk) is started with the rules
+    "read:/docs change:/docs/out". A client asks while there is no server (unavailable), then reads, lists, copies a big
+    file, makes and removes things, tries to get out of its folders in every way we know, and lies about its buffers; a
+    hostile client floods the server at the same time and dies in the middle of a request. Then the server is killed: the
+    client is told, and the kernel has the disk back. The host prepares the disk and checks it afterwards."""
+    disk = os.path.join(tmp, "files-disk.img")
+    shutil.copyfile(os.path.join(ROOT, "disk.img"), disk)
+    big = os.urandom(150_001)
+    files = {"notes.txt": b"hello from the host\n", "big.bin": big, "secret.txt": b"not for programs\n"}
+    for name, data in files.items():
+        with open(os.path.join(tmp, name), "wb") as f:
+            f.write(data)
+
+    def mtool(*args):
+        r = subprocess.run(args, capture_output=True)
+        assert r.returncode == 0, f"{args}: {r.stderr.decode()[-300:]}"
+        return r.stdout
+
+    mtool("mmd", "-i", disk, "::docs", "::docs/out", "::docs2")
+    mtool("mcopy", "-i", disk, os.path.join(tmp, "notes.txt"), os.path.join(tmp, "big.bin"), "::docs/")
+    mtool("mcopy", "-i", disk, os.path.join(tmp, "secret.txt"), "::")
+    policy = mtool("mtype", "-i", disk, "::system.pol")
+    fnv = 2166136261
+    for b in big:
+        fnv = ((fnv ^ b) * 16777619) & 0xFFFFFFFF
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",), disk=disk)
+    try:
+        mark = len(g.out)
+        g.type("filetest")
+        done = g.wait("filesclient: all as expected", 90, mark) or g.wait("filesclient: FAILED", 1, mark)
+        g.wait("filesrogue: done", 30, mark)
+        out = g.text(mark)
+        fails = [l for l in out.splitlines() if ": FAIL" in l]
+        assert done and not fails, "\n".join(fails) + "\n" + out[-900:]
+        assert "launcher: files_server.elf grants: serve-files disk" in out, "server grants: " + out[-900:]
+        assert "launcher: filesclient.elf grants: dispatcher" in out, "client grants: " + out[-900:]
+        assert f"big.bin {len(big)} bytes, sum {fnv:08x}" in out, f"wanted sum {fnv:08x}: " + out[-900:]
+        assert "list Fnotes.txt Fbig.bin Dout" in out or "Dout Fnotes.txt Fbig.bin" in out, "the list: " + out[-900:]
+        assert "filesrogue: done" in out, "the hostile client did not finish: " + out[-900:]
+        mark = len(g.out)
+        g.type("filetest stop")
+        assert g.wait("filetest-kernel: ok", 60, mark), "after the server died: " + g.text(mark)[-900:]
+        assert "filesclient: ok" in g.text(mark), "the client was not told: " + g.text(mark)[-900:]
+        mark = len(g.out)
+        g.type("ls")                               # the kernel has the disk back and can start programs from it
+        assert g.wait("app exit code", 30, mark) and "secret.txt" in g.text(mark), "ls: " + g.text(mark)[-600:]
+        assert "NimixOS" in g.run("version"), "shell dead after filetest"
+        g.close()
+        assert mtool("mtype", "-i", disk, "::docs/out/copy.bin") == big, "the copy on the disk differs"
+        assert mtool("mtype", "-i", disk, "::docs/notes.txt") == files["notes.txt"], "notes.txt was changed"
+        assert mtool("mtype", "-i", disk, "::secret.txt") == files["secret.txt"], "secret.txt was changed"
+        assert mtool("mtype", "-i", disk, "::system.pol") == policy, "the policy was changed"
+        left = mtool("mdir", "-b", "-i", disk, "::docs/out").decode().split()
+        assert left == ["::/docs/out/copy.bin"], f"left behind in /docs/out: {left}"
+        return [("files", True, "read, list, copy, make and remove through the file server; no way out of the allowed folders; lies about buffers refused; a dead server is reported")]
+    except Exception as e:                     # noqa: BLE001
+        return [("files", False, str(e))]
+    finally:
+        g.close()
+
+
 def test_stack_guard(tmp, iso, bios) -> list:
     """A program that overflows its own stack hits the guard page and is killed by a page fault (and the
     kernel survives); a program that uses a lot of stack legitimately (about 400 KB) is not disturbed."""
@@ -1176,6 +1238,7 @@ def main():
             results += test_keyboard_isolation(tmp, a.iso, a.bios)
             results += test_display_isolation(tmp, a.iso, a.bios)
             results += test_disk_port(tmp, a.iso, a.bios)
+            results += test_files(tmp, a.iso, a.bios)
             results += test_stack_guard(tmp, a.iso, a.bios)
             results += test_crashes(tmp, a.iso, a.bios, a.kernel)
     for name, ok, msg in results:

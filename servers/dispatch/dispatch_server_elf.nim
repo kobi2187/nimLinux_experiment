@@ -167,12 +167,13 @@ proc appMain*() {.exportc.} =
     var who: array[1 + MaxClients + 4, int]       # -1 reg, 0..15 client, 16.. server
     var n = 0
     items[0] = WaitItem(h: RegHandle); who[0] = -1; n = 1
-    for i in 0 ..< MaxClients:
-      if clientH[i] != 0:
-        items[n] = WaitItem(h: clientH[i]); who[n] = i; inc n
+    # servers before clients: a server that died is taken off the list before anybody is told it is there
     for s in ServiceKind:
       if serverH[s] != 0:
         items[n] = WaitItem(h: serverH[s]); who[n] = MaxClients + ord(s); inc n
+    for i in 0 ..< MaxClients:
+      if clientH[i] != 0:
+        items[n] = WaitItem(h: clientH[i]); who[n] = i; inc n
     discard nimixWait(addr items[0], n.cint, 5)
     let now = nanoTime() div TickNs
     for k in 0 ..< n:

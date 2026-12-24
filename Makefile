@@ -118,11 +118,11 @@ NIM_APP = $(NIM) c --skipParentCfg --skipUserCfg \
           --path:$(CURDIR)/apps/nim \
           --nimblePath:$(HOME)/.nimble/pkgs2
 
-NIM_TOOLS = ps kill stats ls top fault buftest clocktest dispclient dispserver disprogue
+NIM_TOOLS = ps kill stats ls top fault buftest clocktest dispclient dispserver disprogue filesclient
 
 nim-apps: build/apps/ping_server.elf \
           $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) \
-          build/apps/dispatch_server.elf \
+          build/apps/dispatch_server.elf build/apps/files_server.elf \
           build/apps/fs_server.elf build/apps/user_tests.elf
 	@sh tests/check_heap_alignment.sh $^
 
@@ -212,6 +212,11 @@ build/apps/mount_test.elf: apps/mount_test.nim kernel/abi/nimix_abi_stub.c build
 build/apps/dispatch_server.elf: servers/dispatch/dispatch_server_elf.nim servers/dispatch/dispatch2.nim servers/dispatch/dispatch_reg.nim servers/dispatch/mp_strict.nim servers/dispatch/priority_queue.nim servers/dispatch/qos_policy.nim apps/nim/nimix_time.nim build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
 	$(NIM_APP) --path:$(CURDIR)/servers/dispatch --path:$(CURDIR)/apps/nim -o:$@ $<
+
+# The file server: FatFs over the disk port, behind the dispatcher (servers/fs is the old one, on named channels).
+build/apps/files_server.elf: servers/files/files_server_elf.nim build/nimix_abi_stub.o FORCE
+	@mkdir -p build/apps
+	$(NIM_APP) --path:$(CURDIR)/servers/files --path:$(CURDIR)/apps/nim -o:$@ $<
 
 build/apps/fs_server.elf: servers/fs/fs_server_elf.nim servers/fs/fs_logic.nim  build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
@@ -344,7 +349,7 @@ $(DISK):
 # Regular apps (.wasm) + system tools and servers (.elf) + sample data.
 disk-add-apps: apps/ping/ping.wasm apps/pingpong/pingpong.wasm nim-apps c-apps wasm-apps
 	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) apps/ping/ping.wasm apps/pingpong/pingpong.wasm $(WASM_APPS) ::
-	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) build/apps/dispatch_server.elf build/apps/fs_server.elf build/apps/ping_server.elf build/apps/user_tests.elf $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))) ::
+	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) build/apps/dispatch_server.elf build/apps/files_server.elf build/apps/fs_server.elf build/apps/ping_server.elf build/apps/user_tests.elf $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))) ::
 	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) apps/data/notes.txt apps/manifests/*.mf apps/manifests/system.pol ::
 
 # Add a single file: make disk-add FILE=myapp.wasm
@@ -371,6 +376,7 @@ HOST_TESTS = \
   tests/test_no_ambient_input.nim \
   tests/test_contract.nim \
   tests/test_dispatch_c.nim \
+  tests/test_files.nim \
   tests/test_buffers_arena.nim \
   tests/test_gfx.nim \
   tests/test_term.nim \

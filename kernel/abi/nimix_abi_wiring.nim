@@ -68,3 +68,4 @@ proc wireSharedAbi*(av: var NimixAbiVTable) =
   av.spawn          = abiSpawn
   av.portCall       = abiPortCall
   av.portEvent      = abiPortEvent
+  av.bufSize        = abiBufSize

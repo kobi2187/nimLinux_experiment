@@ -69,6 +69,7 @@ type
     scDevtest       ## devtest <gpu|snd|net|input> — exercise a virtio device
     scChantest      ## chantest — handles and channels between this shell and a ring-3 program
     scIsotest       ## isotest — is one app's memory out of another running app's reach?
+    scFiletest      ## filetest / filetest stop — the file server, a client and a hostile client
     scLeaktest      ## leaktest — programs that exit, crash or are killed leave nothing behind
     scDispatchtest  ## dispatchtest — the dispatcher, a file service, a hostile server and a client that cheats
     scKeytest       ## keytest — only the program given the input port sees keys; a keylogger gets nothing
@@ -120,6 +121,7 @@ proc parseCommand*(buf: openArray[char], len: int): ShellCommand =
   if bufEq(buf, first, last, "keytest"): return scKeytest
   if bufEq(buf, first, last, "dispatchtest"): return scDispatchtest
   if bufEq(buf, first, last, "leaktest"): return scLeaktest
+  if bufEq(buf, first, last, "filetest") or bufEq(buf, first, last, "filetest stop"): return scFiletest
   # "run <file>", "exec <file>", "kill <pid>" — prefix match
   if last - first >= 3 and buf[first] == 'r' and buf[first+1] == 'u' and
      buf[first+2] == 'n' and buf[first+3] == ' ':  return scRun
@@ -727,6 +729,44 @@ proc cmdDispatchtest() =
   if chClose(gHs, gCh, me, regKept) != crOk: fail("the registration channel was already closed")
   if bad == 0: kprint("dispatchtest-kernel: ok\n")
 
+type Launched = tuple[slot: int, pid: uint32, region: int]
+var gFiletest: tuple[disp, server, client, rogue: Launched, reg: Handle]
+
+proc cmdFiletest(stop: bool) =
+  ## `filetest` starts the dispatcher, two clients and then the file server (which takes the disk, so it is last);
+  ## `filetest stop` kills the server under the waiting client. Prints "filetest-kernel: ..." for tests/qemu_devices.py.
+  var bad = 0
+  proc fail(what: string) =
+    inc bad
+    kprint("filetest-kernel: FAIL "); kprint(what); kprint("\n")
+  let me = khMe()
+  if not stop:
+    if gFiletest.reg != NoHandle: fail("already running"); return
+    var regGiven: Handle
+    if chCreate(gHs, gCh, me, rtChannelDefault, rtChannelDefault, 0, 0, gFiletest.reg, regGiven) != crOk:
+      fail("no channel for the registration"); return
+    khDispatcherRegistry(gFiletest.reg)
+    gSpawnGrant = regGiven
+    gFiletest.disp = launchProgram("dispatch_server.elf", "")
+    gFiletest.client = launchProgram("filesclient.elf", "")
+    gFiletest.rogue = launchProgram("filesclient.elf", "rogue")
+    let settle = pitTicks() + 50                      # the client asks once while there is no server
+    while pitTicks() < settle: sti(); hlt()
+    gFiletest.server = launchProgram("files_server.elf", "read:/docs change:/docs/out")
+    for p in [gFiletest.disp, gFiletest.client, gFiletest.rogue, gFiletest.server]:
+      if p.slot < 0: fail("a program did not start")
+    if bad == 0: kprint("filetest-kernel: started\n")
+    return
+  if gFiletest.reg == NoHandle: fail("not running"); return
+  if not waitTaskGone(gFiletest.rogue.slot, gFiletest.rogue.pid, 1000): fail("the hostile client did not finish")
+  if abiProcKillPid(gFiletest.server.pid) != 0: fail("the file server was already gone")
+  if not waitTaskGone(gFiletest.client.slot, gFiletest.client.pid, 1000): fail("the client did not finish")
+  if abiProcKillPid(gFiletest.disp.pid) != 0: fail("the dispatcher was already gone")
+  khDispatcherRegistry(NoHandle)
+  if chClose(gHs, gCh, me, gFiletest.reg) != crOk: fail("the registration channel was already closed")
+  gFiletest.reg = NoHandle
+  if bad == 0: kprint("filetest-kernel: ok\n")
+
 proc cmdLeaktest() =
   ## Start `leaker` over and over; it takes one of everything, then exits, crashes or waits to be killed. After
   ## each one every shared table must be back where it was, and the dead program's slot must hold no handle
@@ -790,6 +830,7 @@ proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
   of scKeytest: cmdKeytest()
   of scDispatchtest: cmdDispatchtest()
   of scLeaktest: cmdLeaktest()
+  of scFiletest: cmdFiletest(stop = last - first > 8)
   of scNetinfo: cmdNetinfo()
   of scDevtest:
     var dev: array[16, char]

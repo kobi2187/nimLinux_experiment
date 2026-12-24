@@ -75,4 +75,5 @@ __attribute__((weak)) int  nimixChanReadBatch(unsigned h, void* r, int cap, void
 __attribute__((weak)) int  nimixKernelCalls(void) { STUB_PAD; return 0; }
 __attribute__((weak)) int  nimixPortCall(unsigned h, void* b, int len, int cap) { STUB_PAD; (void)h; (void)b; (void)len; (void)cap; return -1; }
 __attribute__((weak)) int  nimixPortEvent(unsigned h, void* b, int cap) { STUB_PAD; (void)h; (void)b; (void)cap; return -1; }
+__attribute__((weak)) int  nimixBufSize(unsigned h, int write) { STUB_PAD; (void)h; (void)write; return -1; }
 __attribute__((weak)) int  nimixSpawn(unsigned l, const char* p, const char* a, const void* r) { STUB_PAD; (void)l; (void)p; (void)a; (void)r; return -1; }

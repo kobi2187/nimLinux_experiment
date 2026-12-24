@@ -56,6 +56,10 @@ void* nimixBufMap(unsigned int handle);
 int   nimixBufClose(unsigned int handle);
 int   nimixBufSeal(unsigned int handle);
 int   nimixBufReturn(unsigned int handle);
+/* How big a buffer is, if you may read it (write = 0) or write it (write = 1) right now; < 0 otherwise. Whoever is
+ * handed a buffer must ask before touching it: the sender's word for its size, or for what is allowed, is not to be
+ * trusted, and touching memory you may not use kills your program. */
+int   nimixBufSize(unsigned int handle, int write);
 
 /* ── The display is a device PORT (docs/proposals/device_ports.md) ──────────────
  * Syscalls 37-40 (nimixDisplayInfo/Present/Modes/SetMode) are retired. A program draws only if its manifest

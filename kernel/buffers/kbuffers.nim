@@ -179,6 +179,13 @@ proc kbufAccessible*(p, n: uint64; write: bool): bool =
     if not found: return false
   true
 
+proc abiBufSize*(h: uint32; write: int): int {.nimcall.} =
+  ## The buffer's size, if the caller may use it this way right now.
+  var base: uint64
+  var size: int
+  let ok = if write != 0: kbufWritable(h, base, size) else: kbufReadable(h, base, size)
+  if ok: size else: -1
+
 proc finish(e: BufError): int =
   ## Every state change of the caller takes effect before it runs again.
   applyRights(int(procTable.current))
