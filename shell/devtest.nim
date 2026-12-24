@@ -12,6 +12,7 @@
 
 import ../core/serial
 import ../drivers/pit
+import ../drivers/pic
 import ../drivers/virtio/virtio_gpu
 import ../drivers/virtio/virtio_snd
 import ../drivers/virtio/virtio_net
@@ -124,7 +125,7 @@ proc testInput() =
       inc seen
     else:
       hlt()
-  say("devtest input: done, events="); sayInt(seen); say(" devices="); sayInt(int64(gInputCount)); say(" irq-events="); sayInt(int64(gInputs[0].evCount)); say("\n")
+  say("devtest input: done, events="); sayInt(seen); say(" devices="); sayInt(int64(gInputCount)); say(" irq-events="); sayInt(int64(gInputs[0].evCount)); say(" ghost-irqs="); sayInt(int64(gGhostIrqs)); say("\n")
 
 proc crashPageFault() {.noinline.} =
   let p = cast[ptr uint64](0x7FFF_DEAD_0000'u64)   # unmapped

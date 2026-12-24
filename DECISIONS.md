@@ -2797,3 +2797,22 @@ channel stayed. They use `chClose` now.
 **What would have caught it earlier:** a count of every shared table, checked around every way to end. `kernel/process/usage.nim` is that
 count; a new table is an enum value, and the `case` will not compile until it is counted.
 **Not tested:** the two paths where a start fails half way (same `chClose` change, by reading). **Static memory:** none added.
+
+## 2026-12-24 — Correcting the record: three old faults behind "flaky" device tests
+
+The gate failed once on `pointer` (microkernel). It was not a flaky test. The build from before that day's work failed too (4 of 60
+boots; the newer build 11 of 60).
+**1. A ghost interrupt killed every device interrupt until reboot.** When an interrupt line drops before the CPU has asked which one it
+was, the PIC reports line 15 with nothing behind it. We had no handler there, so the first chip was never acknowledged and lines 8..15
+stayed blocked: mouse, keyboard (virtio), network. Seen in QEMU's `info pic` (first chip `isr=04`, second `isr=00`).
+Fix: `picCheckGhost` in `drivers/pic.nim`; lines 7 and 15 have a handler from the start. A short stress run lost the mouse release in 17 of 50
+boots before, 0 of 52 after, with 15 ghosts arriving and handled. `devtest input` prints the count.
+**2. virtio-gpu had the bug fixed in virtio-blk the same week:** it gave up after a number of loop turns, and read every later answer one
+behind; a late answer was also written to a stack address no longer in use. Both drivers now wait through `drivers/virtio/virtio_wait.nim` (5 s
+of real time). After a timeout the GPU is reset and the display is off until reboot. That path is NOT tested: QEMU offers no way to stall
+the GPU.
+**3. The screen could differ from serial.** `putChar` did the screen copy and the serial byte in two steps; a task switch between them changed
+the order, or made the other program's characters skip the screen. Now one step with interrupts off. Evidence is the code plus 0 of 88
+mismatches (2 of 86 before), which alone would be too few to prove it.
+**Lesson:** when a fault is fixed in one driver, look for the same loop in the others. Not yet checked: virtio-snd and virtio-net.
+**Static memory:** 8 bytes.

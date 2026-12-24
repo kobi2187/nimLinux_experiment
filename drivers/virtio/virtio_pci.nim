@@ -155,6 +155,13 @@ proc writeGuestFeatures(cfg: ptr VirtioPciCommonCfg; features: uint64) =
   cfgSet(cfg, guestFeatureSelect, 0); cfgSet(cfg, guestFeature, lo32(features))
   cfgSet(cfg, guestFeatureSelect, 1); cfgSet(cfg, guestFeature, hi32(features))
 
+proc commonReset*(cfg: ptr VirtioPciCommonCfg): bool =
+  ## Reset the device. It has finished, and no longer touches our memory, once the status reads 0 (virtio 1.0 §4.1.4.3.2).
+  cfgSet(cfg, deviceStatus, 0)
+  for _ in 1 .. 1_000_000:
+    if cfgGet(cfg, deviceStatus) == 0: return true
+  false
+
 proc commonNegotiate*(cfg: ptr VirtioPciCommonCfg; features: uint64): bool =
   ## Status handshake: ACK → DRIVER → (accept features) → FEATURES_OK.
   ## VIRTIO_F_VERSION_1 (bit 32) is always offered: a modern device only runs

@@ -65,9 +65,28 @@ proc initInterrupts*() =
   discard initInterruptSystem(0x08'u16)
   klog(llInfo, "[SERVICES] ✓ Interrupt system ready")
 
+# PCI INTx lines are shared between devices: one dispatcher per line runs
+# every handler on it, then EOIs. (Registering per device would let the last
+# device silently replace the others' handler.)
+const MaxIrqShares = 4
+var gIrqHandlers: array[16, array[MaxIrqShares, proc() {.nimcall.}]]
+
+proc irqLineDispatch(line: int) =
+  if line in [7, 15] and picCheckGhost(uint8(line)): return
+  for h in gIrqHandlers[line]:
+    if h != nil: h()
+  picEoi(uint8(line))
+
+template lineEntry(n: static int): untyped =
+  proc(ctx: ptr ExceptionContext) {.nimcall.} = irqLineDispatch(n)
+
 proc initPIC*() =
-  ## Remap PIC to vectors 0x20-0x2F.
+  ## Remap PIC to vectors 0x20-0x2F. Lines 7 and 15 are handled from the start, whether or not a device uses them:
+  ## the PIC reports ghost interrupts there (drivers/pic.nim).
   picInit()
+  let im = getInterruptManager()
+  doAssert im.registerExceptionHandler(uint32(irqToVector(7)), lineEntry(7)).isOk, "line 7 already has a handler"
+  doAssert im.registerExceptionHandler(uint32(irqToVector(15)), lineEntry(15)).isOk, "line 15 already has a handler"
   klog(llInfo, "[SERVICES] ✓ PIC remapped to 0x20-0x2F")
 
 proc initTimers*() =
@@ -116,20 +135,6 @@ proc initClock*() =
 # ═══════════════════════════════════════════════════════════════════════════
 # Stage 3: Drivers + I/O
 # ═══════════════════════════════════════════════════════════════════════════
-
-# PCI INTx lines are shared between devices: one dispatcher per line runs
-# every handler on it, then EOIs. (Registering per device would let the last
-# device silently replace the others' handler.)
-const MaxIrqShares = 4
-var gIrqHandlers: array[16, array[MaxIrqShares, proc() {.nimcall.}]]
-
-proc irqLineDispatch(line: int) =
-  for h in gIrqHandlers[line]:
-    if h != nil: h()
-  picEoi(uint8(line))
-
-template lineEntry(n: static int): untyped =
-  proc(ctx: ptr ExceptionContext) {.nimcall.} = irqLineDispatch(n)
 
 proc wirePciIrq(line: uint8; handler: proc() {.nimcall.}) =
   ## Add `handler` to the device IRQ `line` (shared-line safe).

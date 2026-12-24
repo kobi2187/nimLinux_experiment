@@ -57,6 +57,34 @@ proc picEoi*(irq: uint8) {.inline.} =
     outb(PicSlaveCmd, PicEoi)   # cascade: ack slave first
   outb(PicMasterCmd, PicEoi)
 
+type
+  IrqOrigin* = enum
+    irqReal          ## a device raised it: run the handlers, then acknowledge as usual
+    irqGhostMaster   ## line 7, nothing behind it: the PIC expects NO acknowledgement
+    irqGhostSlave    ## line 15, nothing behind it: only the FIRST chip expects one, for its cascade line 2
+
+func irqOrigin*(irq: uint8; inService: uint8): IrqOrigin =
+  ## When a line drops again before the CPU has asked which one it was, a PIC answers with its lowest line, 7 or
+  ## 15. Such an interrupt is not marked in the chip's own in-service register (`inService`).
+  if irq notin [7'u8, 15'u8] or (inService and 0x80'u8) != 0: irqReal
+  elif irq == 7: irqGhostMaster
+  else: irqGhostSlave
+
+var gGhostIrqs*: uint64       ## how many of those have arrived
+
+proc picCheckGhost*(irq: uint8): bool =
+  ## Called first for lines 7 and 15. True: nothing to handle, and acknowledged as it must be. A ghost 15 that is
+  ## not acknowledged leaves line 2 in service for good: every device on lines 8..15 is dead until reboot.
+  const ReadInService = 0x0B'u8
+  let cmd = if irq < 8: PicMasterCmd else: PicSlaveCmd
+  outb(cmd, ReadInService)
+  case irqOrigin(irq, inb(cmd))
+  of irqReal: return false
+  of irqGhostMaster: discard
+  of irqGhostSlave: outb(PicMasterCmd, PicEoi)
+  inc gGhostIrqs
+  true
+
 proc picUnmask*(irq: uint8) {.inline.} =
   ## Enable (unmask) a specific IRQ line so it can fire.
   if irq < 8:
