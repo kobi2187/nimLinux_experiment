@@ -1,7 +1,7 @@
 # BACKLOG.md — Dependency Tree of Tasks
 
 This file is the source of truth for item status (taskwarrior is not installed here). `ROADMAP.md` is the overview: milestones,
-dependency graph, the next twelve tasks. Parents hold intent, leaves are executable. Layer tags encode
+dependency graph, the next tasks. Parents hold intent, leaves are executable. Layer tags encode
 dependency order: layer0 must complete before layer1, etc.
 
 Tags: CLEAR = path obvious | FUZZY = outcome known, path uncertain | OPEN = undecidable yet | PARENT = not executable directly | SPAWN = own sub-project

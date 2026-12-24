@@ -2741,3 +2741,15 @@ started the second time with `grants: spawn display input`.
 **Correction 2.** The virtio-blk timeout was recorded as "a program silently fails to load". It is worse: the queue stays one completion
 behind, so every later request fails until reboot. Probe: QMP throttle to 1 request/s, read, unthrottle, read again: `status=255`.
 **Order.** Both go first. Files come before windows by choice, not because the render server technically needs them.
+
+## 2026-12-24 — Human's ruling: file access is by user approval, remembered until revoked
+
+**Asked:** what may a program granted `files` touch: A its own folder, B everything except system files, C the folders its manifest names.
+**Human (verbatim):** "Since this os specializes safety, we go with user approvals (that are remembered until revoked)".
+**So:** none of the three; the user decides, per program, when it asks. This replaces two earlier lines: "no privilege prompts"
+(VISION, 2026-11-17) and, for files, "authority fixed at spawn, no revocation".
+**What follows from it (not choices):** the prompt belongs to the system, since a prompt a program can draw or answer is worthless;
+approvals belong to the active user's token set; system files are never offered (the foolish-user rule); a revoke must reach a running
+program, so the dispatcher needs to be able to revoke a session (left out of K2).
+**Still OPEN:** what one approval covers (file, folder, or the user picks); whether a "no" is remembered; whether approvals extend to the
+other grants (screen, keyboard, network). Nothing is built on any of these.

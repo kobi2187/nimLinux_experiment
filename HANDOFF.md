@@ -7,5 +7,5 @@ attacked in QEMU by a hostile server and a cheating client (`dispatchtest`); Sta
 (`tools/demo_keys.py`, output in `docs/demo/`): typed text reaches the granted window, a keylogger with no grant sees nothing.
 K2 merged to `master` in PR #14; the demo output follows in its own PR. `ROADMAP.md` is new (milestones,
 graph, next twelve tasks). Writing it exposed two defects, both reproduced: any program can rewrite `system.pol` and its manifest and
-gain grants, and one disk timeout breaks the disk until reboot. Those are tasks 1 and 2. Waiting on the human: what `grant files`
-covers (blocks the most), user switching and login, who may ask for urgent service, `main`, S8c, the V6 decisions.
+gain grants, and one disk timeout breaks the disk until reboot. Those are tasks 1 and 2. Waiting on the human: what one file
+approval covers (blocks the most; access itself is by user approval, ruled 2026-12-24), user switching and login, who may ask for urgent service, `main`, S8c, the V6 decisions.

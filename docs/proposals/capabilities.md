@@ -16,6 +16,7 @@ table), cannot be created from nothing (**conservation**: a task can only pass o
 it already holds), and are all released when the task dies. Nothing is looked up by name to *gain*
 authority. At spawn, a task receives exactly the handles its spawner gives it, and that set is its
 whole world. There is no dynamic revocation machinery.
+(Changed for files on 2026-12-24: the user approves access and can revoke it; DECISIONS, same date.)
 
 ## 2. Prior art, and what we take and drop
 
