@@ -16,6 +16,7 @@ enum {  /* Tag */
     NIMIX_Tag_tgSessionOpen = 6,
     NIMIX_Tag_tgAnswer = 7,
     NIMIX_Tag_tgSessionClosed = 8,
+    NIMIX_Tag_tgSessionRevoked = 9,
 };
 
 enum {  /* Status */
@@ -49,5 +50,6 @@ enum {  /* MsgKind */
     NIMIX_MsgKind_mkOpened = 2,
     NIMIX_MsgKind_mkRequest = 3,
     NIMIX_MsgKind_mkSessionOpen = 4,
+    NIMIX_MsgKind_mkSessionRevoked = 5,
 };
 

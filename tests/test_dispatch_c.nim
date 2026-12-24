@@ -53,7 +53,7 @@ proc realMessages(): seq[seq[byte]] =
   var d: Dispatcher
   dInit(d)
   var id: ClientId
-  doAssert d.addClient({skFiles}, rcInteractive, id)
+  doAssert d.addClient({skFiles}, rcInteractive, id, 1)
   doAssert d.addServer(skFiles)
   var got: seq[seq[byte]]
   proc take(d: var Dispatcher) =
@@ -75,6 +75,7 @@ proc realMessages(): seq[seq[byte]] =
   d.take()
   n = encodeOpen(buf, 6, 1, 1)                      # net: not allowed
   d.onMessage(clientPeer(id), buf.toOpenArray(0, n - 1), 4); d.take()
+  d.revoke(1, skFiles); d.take()
   got
 
 suite "dispatcher from C":
@@ -128,7 +129,7 @@ suite "dispatcher from C":
     for m in realMessages():
       check decodedAlike(m)
       kinds.incl decodeMsg(m).kind
-    check kinds == {mkReply, mkOpened, mkRequest, mkSessionOpen}
+    check kinds == {mkReply, mkOpened, mkRequest, mkSessionOpen, mkSessionRevoked}
 
   test "every shortened, lengthened or damaged message is judged alike":
     var rng = initRand(20261224)

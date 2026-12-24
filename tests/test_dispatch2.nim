@@ -81,15 +81,19 @@ block codec_rejects:
 
 block registration:
   var buf: array[RegMsgMax, byte]
-  let n = encodeRegClient(buf, {skFiles, skRender}, 2)
+  let n = encodeRegClient(buf, {skFiles, skRender}, 2, 70_000)
   let r = decodeReg(buf.toOpenArray(0, n - 1))
-  check r.kind == rkClient and r.allowed == {skFiles, skRender} and r.ceiling == 2, "client registration round trip"
+  check r.kind == rkClient and r.allowed == {skFiles, skRender} and r.ceiling == 2 and r.who == 70_000, "client registration round trip"
   let m = encodeRegServer(buf, skNet)
   let q = decodeReg(buf.toOpenArray(0, m - 1))
   check q.kind == rkServer and q.service == skNet, "server registration round trip"
   for cut in 0 ..< n: check decodeReg(buf.toOpenArray(0, cut - 1)).kind == rkBad or cut == m, "truncated registration"
-  check decodeReg([byte 0x93, 9, 0xff, 1]).kind == rkBad, "service bits outside the enum are refused"
-  check decodeReg([byte 0x93, 9, 1, 4]).kind == rkBad, "ceiling out of range is refused"
+  let v = encodeRevoke(buf, high(uint32), skAudio)
+  let k = decodeReg(buf.toOpenArray(0, v - 1))
+  check k.kind == rkRevoke and k.who == high(uint32) and k.service == skAudio, "revoke round trip"
+  for cut in 0 ..< v: check decodeReg(buf.toOpenArray(0, cut - 1)).kind == rkBad, "truncated revoke"
+  check decodeReg([byte 0x94, 9, 0xff, 1, 1]).kind == rkBad, "service bits outside the enum are refused"
+  check decodeReg([byte 0x94, 9, 1, 4, 1]).kind == rkBad, "ceiling out of range is refused"
   check decodeReg([byte 0x92, 10, 9]).kind == rkBad, "unknown service is refused"
   check decodeReg([byte 0x92, 11, 1]).kind == rkBad, "unknown tag is refused"
 
@@ -106,7 +110,7 @@ type Got = object
 proc decodeOut(o: Out): Got =
   var r = initReader(o.data.toOpenArray(0, o.len - 1))
   let n = r.arrayAny()
-  result.tag = r.uintv(8)
+  result.tag = r.uintv(9)
   result.dest = o.dest
   result.carry = o.carry
   result.session = o.session
@@ -357,9 +361,10 @@ block sessions:
   check d.takeAll().len == 0, "nothing is sent before the glue made the channel pair"
   var ps: SessionId
   var pc: ClientId
-  check d.nextPending(ps, pc) and ps == SessionId(0) and pc == c, "the glue is told which session is waiting"
-  check d.pendingSession(SessionId(0)), "pending"
-  d.brokerDone(SessionId(0), true)
+  check d.nextPending(ps, pc) and sessionIndex(ps) == 0 and pc == c, "the glue is told which session is waiting"
+  check d.pendingSession(ps), "pending"
+  let first = ps
+  d.brokerDone(first, true)
   let o = d.takeAll()
   check o.len == 2, "two messages: Opened to the client, SessionOpen to the server"
   check o[0].tag == TOpened and o[0].carry == carryClientEnd and o[0].f[1] == uint64(ord(stOk)) and
@@ -370,23 +375,125 @@ block sessions:
   # quota
   for i in 1 ..< MaxSessionsPerClient:
     d.onMessage(clientPeer(c), openMsg(uint64(20 + i), ord(skRender), 2), 0)
-    d.brokerDone(SessionId(i), true)
+    check d.nextPending(ps, pc) and sessionIndex(ps) == i, "next session"
+    d.brokerDone(ps, true)
   discard d.takeAll()
   d.onMessage(clientPeer(c), openMsg(99, ord(skRender), 2), 0)
   check d.takeAll()[0].f[1] == uint64(ord(stTooMany)), "session quota"
   # only the right server can close, and not twice
-  d.onMessage(serverPeer(skRender), closedMsg(0), 1)
-  check not d.sessionLive(SessionId(0)), "server closes the session"
-  d.onMessage(serverPeer(skRender), closedMsg(0), 1)
+  d.onMessage(serverPeer(skRender), closedMsg(uint64(uint32(first))), 1)
+  check not d.sessionLive(first), "server closes the session"
+  d.onMessage(serverPeer(skRender), closedMsg(uint64(uint32(first))), 1)
   check d.stats.forged == 1, "closing a dead session is counted, not trusted"
   d.checkInvariants()
   # glue failure
   d.onMessage(clientPeer(c), openMsg(100, ord(skRender), 2), 2)
-  d.brokerDone(SessionId(0), false)
+  check d.nextPending(ps, pc) and sessionIndex(ps) == 0 and ps != first, "the place is reused under a new number"
+  d.onMessage(serverPeer(skRender), closedMsg(uint64(uint32(first))), 2)
+  check d.pendingSession(ps), "a late message about the old session does not touch the new one"
+  d.brokerDone(ps, false)
   let f = d.takeAll()
   check f.len == 1 and f[0].f[1] == uint64(ord(stUnavailable)) and f[0].carry == carryNone,
     "a failed pair is reported to the client, no handle attached"
   d.checkInvariants()
+
+proc openSession(d: var Dispatcher; c: ClientId; s: ServiceKind; corr: uint64): SessionId =
+  ## Open and broker one session; what is sent for it stays in the outbox.
+  d.onMessage(clientPeer(c), openMsg(corr, uint64(ord(s)), 2), 0)
+  var who: ClientId
+  doAssert d.nextPending(result, who) and who == c
+  d.brokerDone(result, true)
+
+proc num(s: SessionId): uint64 = uint64(uint32(s))
+
+const TRevoked = 9'u64
+
+block revoke_one_service:
+  var d = newD()
+  var c, other: ClientId
+  check d.addClient({skFiles, skNet}, rcInteractive, c, 7) and d.addClient({skFiles}, rcInteractive, other, 8), "clients"
+  discard d.addServer(skFiles)
+  discard d.addServer(skNet)
+  let a = d.openSession(c, skFiles, 1)
+  let b = d.openSession(c, skFiles, 2)
+  let net = d.openSession(c, skNet, 3)
+  let theirs = d.openSession(other, skFiles, 1)
+  d.onMessage(clientPeer(c), callMsg(4, ord(skFiles), 0, 2), 0)
+  d.onMessage(clientPeer(c), callMsg(5, ord(skNet), 0, 2), 0)
+  d.onMessage(clientPeer(c), openMsg(6, ord(skFiles), 2), 0)               # still waiting for its channel
+  let req = d.takeAll()
+  d.revoke(9, skFiles)
+  d.revoke(0, skFiles)
+  check d.takeAll().len == 0 and d.sessionLive(a), "a number nobody has revokes nothing"
+  d.revoke(7, skFiles)
+  d.checkInvariants()
+  let o = d.takeAll()
+  var ended: seq[uint64]
+  var denied: seq[uint64]
+  for g in o:
+    if g.tag == TRevoked:
+      check g.dest == serverPeer(skFiles) and g.carry == carryNone, "the file server is told"
+      ended.add g.f[0]
+    else:
+      check g.dest == clientPeer(c) and g.f[1] == uint64(ord(stDenied)), "the client is told: denied"
+      denied.add g.f[0]
+  check ended == @[a.num, b.num], "both file sessions end, and only those"
+  check denied == @[4'u64, 6], "the waiting request and the waiting Open are refused"
+  check d.sessionLive(net) and d.sessionLive(theirs), "other services and other clients keep theirs"
+  check not d.sessionLive(a) and not d.sessionLive(b), "the places are free once the server has the message"
+  for g in req:
+    if g.tag == TRequest and g.dest == serverPeer(skFiles):
+      d.onMessage(serverPeer(skFiles), answerMsg(g.f[0], 0), 1)
+  check d.takeAll().len == 0, "the answer to the refused request goes nowhere"
+  d.onMessage(clientPeer(c), openMsg(10, ord(skFiles), 2), 1)
+  d.onMessage(clientPeer(c), callMsg(11, ord(skFiles), 0, 2), 1)
+  for g in d.takeAll(): check g.f[1] == uint64(ord(stDenied)), "asking again is refused"
+  d.onMessage(serverPeer(skFiles), closedMsg(a.num), 1)
+  check d.sessionLive(net) and d.stats.forged == 1, "a server that closed it at the same moment harms nothing"
+  d.checkInvariants()
+
+block letting_go_of_the_dispatcher_ends_the_sessions:
+  var d = newD()
+  var c, n: ClientId
+  check d.addClient({skFiles}, rcInteractive, c, 7), "client"
+  discard d.addServer(skFiles)
+  let a = d.openSession(c, skFiles, 1)
+  discard d.takeAll()
+  d.removeClient(c)
+  d.checkInvariants()
+  check d.addClient({skFiles}, rcInteractive, n, 8) and n == c, "the client's place is reused at once"
+  let b = d.openSession(n, skFiles, 1)
+  let o = d.takeAll()
+  check o[0].tag == TRevoked and o[0].f[0] == a.num, "the server is told that the session is over"
+  check b != a and d.sessionLive(b), "the new client's session is another one"
+  d.checkInvariants()
+
+block a_server_that_does_not_read_is_told_again:
+  var d = newD()
+  var c: ClientId
+  check d.addClient({skFiles}, rcInteractive, c, 7), "client"
+  discard d.addServer(skFiles)
+  let a = d.openSession(c, skFiles, 1)
+  discard d.takeAll()
+  d.revoke(7, skFiles)
+  for t in 1'u64 .. 5:
+    check d.outPeek() != nil and decodeOut(d.outPeek()[]).tag == TRevoked, "it is waiting to be sent"
+    d.outLost()
+    check d.outPeek() == nil and d.sessionLive(a), "not sent: not forgotten, and not repeated at once"
+    d.checkInvariants()
+    d.tick(t)
+  let o = d.takeAll()
+  check o.len == 1 and o[0].f[0] == a.num and not d.sessionLive(a), "sent at last"
+  # a session the server never heard of does not count for the client
+  var e = newD()
+  let q = e.client({skFiles})
+  discard e.addServer(skFiles)
+  for i in 1 .. 3 * MaxSessionsPerClient:
+    discard e.openSession(q, skFiles, uint64(i))
+    e.outPop()
+    e.outLost()
+    e.checkInvariants()
+  check e.stats.replied == 3 * MaxSessionsPerClient, "each Open was granted"
 
 block malformed:
   var d = newD()
@@ -437,6 +544,16 @@ block model:
     var now = 0'u64
     var nextCorr = 1'u32
     var up: array[ServiceKind, bool]
+    var who = initTable[int, uint32]()               # client id -> the launcher's number
+    var may = initTable[int, set[ServiceKind]]()
+    var nextWho = 1'u32
+    var held: array[ServiceKind, Table[uint64, int]] # what each server believes: session -> client
+    proc deaf(d: var Dispatcher) =
+      ## Nobody reads: every message is lost.
+      while d.outPeek() != nil:
+        let g = decodeOut(d.outPeek()[])
+        if g.dest.kind == peClient and g.tag == TReply: owed.excl (int(uint8(g.dest.client)), uint32(g.f[0]))
+        d.outLost()
     proc settle(d: var Dispatcher) =
       for g in d.takeAll():
         case g.dest.kind
@@ -449,20 +566,29 @@ block model:
                 "a reply for a request nobody is owed (or a second reply)"
         of peServer:
           if g.tag == TRequest: inflightIds.add (g.f[0], g.dest.service)
+          elif g.tag == TSessionOpen:
+            check g.f[0] notin held[g.dest.service], "a session number is used twice"
+            held[g.dest.service][g.f[0]] = int(g.f[1])
+          elif g.tag == TRevoked: held[g.dest.service].del g.f[0]
     for step in 0 ..< 300:
-      case rnd(10)
+      case rnd(15)
       of 0:
         var id: ClientId
         var allowed: set[ServiceKind]
         for s in ServiceKind:
           if rnd(2) == 0: allowed.incl s
-        if d.addClient(allowed, RequestClass(rnd(4)), id): ids.add id
+        if d.addClient(allowed, RequestClass(rnd(4)), id, nextWho):
+          ids.add id
+          who[int(uint8(id))] = nextWho
+          may[int(uint8(id))] = allowed
+          inc nextWho
       of 1:
         let s = ServiceKind(rnd(4))
         if not up[s]: up[s] = d.addServer(s)
         elif rnd(4) == 0:
           d.removeServer(s)
           up[s] = false
+          held[s].clear()
           d.settle()
           # every request to that service was answered with unavailable
           inflightIds = @[]
@@ -491,6 +617,35 @@ block model:
         now += uint64(rnd(400))
         d.tick(now)
         d.settle()
+      of 9, 10:                                       # open a session; sometimes nobody reads what is sent for it
+        if ids.len > 0:
+          let c = ids[rnd(ids.len)]
+          d.onMessage(clientPeer(c), openMsg(nextCorr, uint64(rnd(4)), 2), now)
+          inc nextCorr
+          var sid: SessionId
+          var pc: ClientId
+          while d.nextPending(sid, pc): d.brokerDone(sid, rnd(8) != 0)
+          if rnd(6) == 0: d.deaf() else: d.settle()
+      of 11:                                          # a server closes a session it has, or guesses
+        let s = ServiceKind(rnd(4))
+        var ids: seq[uint64]
+        for k in held[s].keys: ids.add k
+        if up[s] and ids.len > 0:
+          let k = ids[rnd(ids.len)]
+          held[s].del k
+          d.onMessage(serverPeer(s), closedMsg(k), now)
+        else: d.onMessage(serverPeer(s), closedMsg(uint64(rnd(100000))), now)
+        d.settle()
+      of 12:
+        if ids.len > 0:
+          let c = int(uint8(ids[rnd(ids.len)]))
+          let s = ServiceKind(rnd(4))
+          d.revoke(who[c], s)
+          may[c].excl s
+          if rnd(3) == 0: d.deaf()                    # the message is lost ...
+          now += 1
+          d.tick(now)                                 # ... and must be said again
+          d.settle()
       else:
         if ids.len > 0 and rnd(3) == 0:
           let k = rnd(ids.len)
@@ -501,7 +656,15 @@ block model:
           for key in owed:
             if key[0] == int(uint8(c)): gone.add key
           for key in gone: owed.excl key
+          who.del int(uint8(c))
+          d.settle()
       d.checkInvariants()
+      # whenever everything has been sent: no server holds a session of a client that is gone or may not have it
+      if d.outPeek() == nil:
+        for s in ServiceKind:
+          for sid, c in held[s]:
+            check c in who and s in may[c], "a server still holds a session its client may not have"
+            check d.sessionLive(SessionId(sid)), "a server holds a session the dispatcher has forgotten"
     # drain: stop every server; every request still owed must now be answered
     for s in ServiceKind:
       if up[s]: d.removeServer(s)

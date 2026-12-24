@@ -17,7 +17,7 @@ proc appMain*() {.exportc.} =
     let gen = 1'u32 + uint32(rounds mod 6)
     for slot in 0'u32 ..< 16'u32:
       discard answer(NimixBootstrap, gen * 256 + slot, 666, [byte('F'), byte('O'), byte('R'), byte('G'), byte('E'), byte('D')])
-    discard sessionClosed(NimixBootstrap, uint32(rounds mod 32))
+    discard sessionClosed(NimixBootstrap, gen * 256 + uint32(rounds mod 32))
     var m: Msg
     while (nimixChanStatus(NimixBootstrap) and 1) != 0 and readMsg(NimixBootstrap, m): discard
     # give the dispatcher time; a write may be refused when its queue is full: that is the point

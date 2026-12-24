@@ -11,20 +11,20 @@ const
 type
   Tag* = enum         ## the first element of every message
     tgNone = 0, tgCall = 1, tgOpen = 2, tgReply = 3, tgOpened = 4, tgRequest = 5, tgSessionOpen = 6,
-    tgAnswer = 7, tgSessionClosed = 8
+    tgAnswer = 7, tgSessionClosed = 8, tgSessionRevoked = 9
 
   Status* = enum
     ## Wire numbers: the order is the contract (stOk = 0).
     stOk, stBadMessage, stNoService, stDenied, stBusy, stTimeout, stUnavailable, stTooMany
 
-  MsgKind* = enum mkBad, mkReply, mkOpened, mkRequest, mkSessionOpen
+  MsgKind* = enum mkBad, mkReply, mkOpened, mkRequest, mkSessionOpen, mkSessionRevoked
   Msg* = object
     ## A message FROM the dispatcher. Fields a kind does not have are 0.
     kind*: MsgKind
     corr*: uint32            ## Reply/Opened: the client's id; Request: the dispatcher's id (answer with it)
     status*: uint32          ## Reply/Opened: a `Status` (0 = ok)
     svcStatus*: uint32       ## Reply: the server's own number
-    session*: uint32         ## Opened / SessionOpen
+    session*: uint32         ## Opened / SessionOpen / SessionRevoked (the server must close that session now)
     client*: uint32          ## Request / SessionOpen: which client
     op*: uint32
     class*: uint32           ## Opened: granted class; Request / SessionOpen: class
@@ -88,5 +88,8 @@ proc decodeMsg*(data: openArray[byte]): Msg =
   of tgSessionOpen:
     if n == 4:
       result.kind = mkSessionOpen; result.session = u32(); result.client = u32(); result.class = u32()
+  of tgSessionRevoked:
+    if n == 2:
+      result.kind = mkSessionRevoked; result.session = u32()
   of tgNone, tgCall, tgOpen, tgAnswer, tgSessionClosed: discard     # never sent BY the dispatcher
   if not r.finished: result = Msg()

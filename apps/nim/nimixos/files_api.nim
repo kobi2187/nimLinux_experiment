@@ -4,6 +4,7 @@
 import dispatch_api
 import ../../../servers/files/file_wire
 import ../../../servers/dispatch/dispatch_reg
+from ../../../servers/dispatch/dispatch_wire import Status
 export file_wire
 
 type
@@ -34,7 +35,9 @@ proc openFiles*(f: var Files): FileStatus =
       if m.handle != 0: discard nimixHandleClose(m.handle)     # late answer to an earlier try
       continue
     f.h = m.handle
-    return if m.status == 0 and m.handle != 0: fsOk else: fsUnavailable
+    return if m.status == uint32(ord(stOk)) and m.handle != 0: fsOk
+           elif m.status == uint32(ord(stDenied)): fsDenied        # not allowed to use files, or not any more
+           else: fsUnavailable
   fsUnavailable
 
 proc request*(f: var Files; op: FileOp; path: openArray[char]; buffer: uint32 = 0; at = 0'u32; len = 0'u32;

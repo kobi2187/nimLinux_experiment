@@ -181,6 +181,7 @@ proc testPeerClosed() =
   assert chPeerClosed(hs, ch, 1, cb) and chReadable(hs, ch, 1, cb)
   assert chWrite(hs, ch, 1, cb, msg("anyone?")) == crPeerClosed
   assert recv(1, cb).s == "one" and recv(1, cb).s == "two", "what was queued before the close is still readable"
+  assert chPeerClosed(hs, ch, 1, cb) and not chReadable(hs, ch, 1, cb), "closed and nothing left: no message is waiting"
   assert recv(1, cb).r == crPeerClosed, "then the close is reported"
   assert chClose(hs, ch, 1, cb) == crOk
   assert chLiveChannels(ch) == 0 and hsLiveObjects(hs) == 0, "both ends gone: the pair is free again"

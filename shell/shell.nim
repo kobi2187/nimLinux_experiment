@@ -38,6 +38,7 @@ import ../kernel/handles/khandles
 import ../kernel/buffers/kbuffers
 import ../kernel/space/kspace
 import ../kernel/process/launcher
+from ../servers/dispatch/dispatch_reg import skFiles
 import ../kernel/disk/disk
 import ../kernel/process/usage
 import ../kernel/abi/nimix_abi_proc     # abiProcKillPid: the one way to kill a program
@@ -122,7 +123,8 @@ proc parseCommand*(buf: openArray[char], len: int): ShellCommand =
   if bufEq(buf, first, last, "keytest"): return scKeytest
   if bufEq(buf, first, last, "dispatchtest"): return scDispatchtest
   if bufEq(buf, first, last, "leaktest"): return scLeaktest
-  if bufEq(buf, first, last, "filetest") or bufEq(buf, first, last, "filetest stop"): return scFiletest
+  if bufEq(buf, first, last, "filetest") or bufEq(buf, first, last, "filetest stop") or
+     bufEq(buf, first, last, "filetest revoke"): return scFiletest
   # "run <file>", "exec <file>", "kill <pid>" — prefix match
   if last - first >= 3 and buf[first] == 'r' and buf[first+1] == 'u' and
      buf[first+2] == 'n' and buf[first+3] == ' ':  return scRun
@@ -287,6 +289,7 @@ proc runPieElf(filename: cstring; dataBuf: ptr byte; nbytes: int; appArgs: cstri
     # channel end has to free the channel. A handle that did move to the child is no longer ours (crBadHandle).
     for i in 0 ..< nPol: discard chClose(gHs, gCh, me, fromPolicy[i].h)
     kprint("spawn failed\n"); return
+  khIntroduced(gLastSlot, uint32(pid))
   gLastSpawnSlot = gLastSlot
   gLastSpawnRegion = gLastRegion
   kprint("App spawned in ring 3\n")
@@ -724,15 +727,18 @@ proc cmdDispatchtest() =
 type Launched = tuple[slot: int, pid: uint32, region: int]
 var gFiletest: tuple[disp, server, client, rogue: Launched, reg: Handle]
 
-proc cmdFiletest(stop: bool) =
+type FiletestStep = enum ftStart, ftRevoke, ftStop
+
+proc cmdFiletest(step: FiletestStep) =
   ## `filetest` starts the dispatcher, two clients and then the file server (which takes the disk, so it is last);
+  ## `filetest revoke` takes files away from one running program, while another closes its dispatcher channel;
   ## `filetest stop` kills the server under the waiting client. Prints "filetest-kernel: ..." for tests/qemu_devices.py.
   var bad = 0
   proc fail(what: string) =
     inc bad
     kprint("filetest-kernel: FAIL "); kprint(what); kprint("\n")
   let me = khMe()
-  if not stop:
+  if step == ftStart:
     if gFiletest.reg != NoHandle: fail("already running"); return
     var regGiven: Handle
     if chCreate(gHs, gCh, me, rtChannelDefault, rtChannelDefault, 0, 0, gFiletest.reg, regGiven) != crOk:
@@ -750,6 +756,18 @@ proc cmdFiletest(stop: bool) =
     if bad == 0: kprint("filetest-kernel: started\n")
     return
   if gFiletest.reg == NoHandle: fail("not running"); return
+  if step == ftRevoke:
+    let loses = launchProgram("filesclient.elf", "loses")
+    let dodges = launchProgram("filesclient.elf", "dodges")
+    if loses.slot < 0 or dodges.slot < 0: fail("a program did not start"); return
+    let working = pitTicks() + 100                    # let it work for a second
+    while pitTicks() < working: sti(); hlt()
+    if khRevoke(me, 0xFFFFFF'u32, skFiles): fail("revoked from a program that does not exist")
+    if not khRevoke(me, loses.pid, skFiles): fail("the dispatcher was not told")
+    if not waitTaskGone(loses.slot, loses.pid, 1500): fail("the program that loses its access did not finish")
+    if not waitTaskGone(dodges.slot, dodges.pid, 1500): fail("the program that dodges did not finish")
+    if bad == 0: kprint("filetest-kernel: revoked\n")
+    return
   if not waitTaskGone(gFiletest.rogue.slot, gFiletest.rogue.pid, 1000): fail("the hostile client did not finish")
   if abiProcKillPid(gFiletest.server.pid) != 0: fail("the file server was already gone")
   if not waitTaskGone(gFiletest.client.slot, gFiletest.client.pid, 1000): fail("the client did not finish")
@@ -822,7 +840,9 @@ proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
   of scKeytest: cmdKeytest()
   of scDispatchtest: cmdDispatchtest()
   of scLeaktest: cmdLeaktest()
-  of scFiletest: cmdFiletest(stop = last - first > 8)
+  of scFiletest: cmdFiletest(if bufEq(buf, first, last, "filetest stop"): ftStop
+                             elif bufEq(buf, first, last, "filetest revoke"): ftRevoke
+                             else: ftStart)
   of scNetinfo: cmdNetinfo()
   of scDevtest:
     var dev: array[16, char]

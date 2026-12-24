@@ -2,6 +2,8 @@
 ## filesclient — a program that uses the file server and also attacks it (tests/qemu_devices.py, test_files). The server is
 ## started with the rules "read:/docs change:/docs/out". Prints "filesclient: FAIL <what>" for each broken expectation.
 ##   filesclient         waits for the server, checks everything, then waits for the server to die
+##   filesclient loses   works with two sessions until its access is taken away; then nothing may work any more
+##   filesclient dodges  closes its dispatcher channel and tries to keep its session
 ##   filesclient rogue   floods the server and never reads an answer, gives buffers away, and dies in the middle of it
 import nimix_common
 import nimix_entry
@@ -52,13 +54,44 @@ proc rogue() =
   # die with a buffer lent out and the request on its way
   var last: Files
   sess[0].closeFiles()
-  nimixSleep(20)
-  if openFiles(last) == fsOk:
+  for _ in 0 ..< 100:                                    # the session it closed must stop counting
+    if openFiles(last) == fsOk: break
+    nimixSleep(2)
+  check last.h != 0, "rogue: no session after closing one"
+  if last.h != 0:
     let b = nimixBufCreate(1 shl 20)
     let k = encodeRequest(buf, foRead, 3, "/docs/big.bin", 0, 0)
     discard writeWith(last.h, buf.toOpenArray(0, k - 1), uint32(b), SendLend)
   write("filesrogue: done\n")
   nimixExit(0)
+
+proc untilRefused(f: var Files): tuple[worked: int, last: FileStatus] =
+  ## Keep asking (for 15 s at most); how often it worked, and what ended it.
+  for _ in 0 ..< 1500:
+    result.last = f.request(foStat, "/docs/notes.txt").status
+    if result.last != fsOk: return
+    inc result.worked
+    nimixSleep(1)
+
+proc loses() =
+  var a, b: Files
+  check openFiles(a) == fsOk and openFiles(b) == fsOk, "loses: no session"
+  check b.request(foStat, "/docs").status == fsOk, "loses: the second session"
+  let r = a.untilRefused()
+  check r.last == fsUnavailable, "loses: the session went on: " & $ord(r.last)
+  check r.worked > 5, "loses: it hardly worked before: " & $r.worked
+  nimixSleep(5)                                          # both sessions end, one message after the other
+  check b.request(foStat, "/docs").status == fsUnavailable, "loses: the other session still works"
+  check openFiles(a) == fsDenied, "loses: a new session"
+  write(if fails == 0: "filesloses: ok\n" else: "filesloses: FAILED\n")
+
+proc dodges() =
+  var a: Files
+  check openFiles(a) == fsOk and a.request(foStat, "/docs").status == fsOk, "dodges: no session"
+  discard nimixHandleClose(NimixBootstrap)
+  let r = a.untilRefused()
+  check r.last == fsUnavailable, "dodges: it kept its session without the dispatcher"
+  write(if fails == 0: "filesdodges: ok\n" else: "filesdodges: FAILED\n")
 
 proc main() =
   var f: Files
@@ -161,6 +194,14 @@ proc main() =
   var pair = PairReq(size: uint32(sizeof(PairReq)))
   check nimixChanPair(addr pair) == 0, "no channel pair"
   expect f.request(foRead, "/docs/notes.txt", pair.h0, how = 0), fsBadRequest, "a channel in place of the buffer"
+  # sessions that are closed stop counting (a program may have only a few at a time)
+  for _ in 0 ..< 12:
+    var g: Files
+    for _ in 0 ..< 50:
+      if openFiles(g) == fsOk: break
+      nimixSleep(1)
+    check g.h != 0 and g.request(foStat, "/docs").status == fsOk, "opening and closing sessions"
+    g.closeFiles()
   # bytes that are no request
   var buf: array[256, byte]
   for junk in [@[0xff'u8], @[0x95'u8, 1, 1], @[0x95'u8, 0, 1, 0xc4, 1, 0x2f, 0, 0], @[0x95'u8, 9, 1, 0xc4, 1, 0x2f, 0, 0]]:
@@ -184,6 +225,10 @@ proc main() =
 proc appMain*() {.exportc.} =
   nimixAppInit()
   var arg: array[16, char]
-  if nimixGetArgs(addr arg[0], 15) > 0 and arg[0] == 'r': rogue()
-  main()
+  let n = nimixGetArgs(addr arg[0], 15)
+  case (if n > 0: arg[0] else: ' ')
+  of 'r': rogue()
+  of 'l': loses()
+  of 'd': dodges()
+  else: main()                                           # any other argument, or none
   nimixExit(if fails == 0: 0 else: 1)

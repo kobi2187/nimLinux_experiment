@@ -68,16 +68,16 @@ proc readRegistrations() =
   while (nimixChanStatus(RegHandle) and 1) != 0:
     if nimixChanRead(RegHandle, addr buf[0], buf.len.cint, addr info) != 0: break
     let n = int(info.n)
-    if n <= 0 or n > buf.len or info.nGot != 1:
+    let reg = decodeReg(buf.toOpenArray(0, min(n, buf.len) - 1))
+    if info.nGot != (if reg.kind == rkRevoke: 0'u32 else: 1'u32):
       closeFlights(info)
       say "dispatcher: bad registration\n"
       continue
-    let reg = decodeReg(buf.toOpenArray(0, n - 1))
     let h = info.got[0]
     case reg.kind
     of rkClient:
       var id: ClientId
-      if d.addClient(reg.allowed, RequestClass(int(reg.ceiling)), id):
+      if d.addClient(reg.allowed, RequestClass(int(reg.ceiling)), id, reg.who):
         clientH[int(uint8(id))] = h
         say "dispatcher: client registered\n"
       else:
@@ -90,6 +90,9 @@ proc readRegistrations() =
       else:
         closeH(h)
         say "dispatcher: service already served\n"
+    of rkRevoke:
+      d.revoke(reg.who, reg.service)
+      say "dispatcher: access revoked\n"
     of rkBad:
       closeFlights(info)
       say "dispatcher: bad registration\n"
@@ -119,12 +122,12 @@ proc brokerSessions() =
                     badge0: uint64(uint8(who)) + 1, badge1: 0)
     let ok = nimixChanPair(addr q) == 0
     if ok:
-      sessCl[int(uint16(sid))] = q.h0
-      sessSv[int(uint16(sid))] = q.h1
+      sessCl[sessionIndex(sid)] = q.h0
+      sessSv[sessionIndex(sid)] = q.h1
     d.brokerDone(sid, ok)
     if not ok or not d.sessionLive(sid):           # nothing was queued for the ends: do not leak them
       closeH(q.h0); closeH(q.h1)
-      sessCl[int(uint16(sid))] = 0; sessSv[int(uint16(sid))] = 0
+      sessCl[sessionIndex(sid)] = 0; sessSv[sessionIndex(sid)] = 0
 
 proc destHandle(p: Peer): uint32 =
   case p.kind
@@ -140,8 +143,8 @@ proc flush() =
     var carried = 0'u32
     case o.carry
     of carryNone: discard
-    of carryClientEnd: carried = sessCl[int(uint16(o.session))]
-    of carryServerEnd: carried = sessSv[int(uint16(o.session))]
+    of carryClientEnd: carried = sessCl[sessionIndex(o.session)]
+    of carryServerEnd: carried = sessSv[sessionIndex(o.session)]
     if carried != 0:
       sl.n = 1
       sl.ent[0] = SendEnt(h: carried, rights: RightsMove, kind: 0)
@@ -152,10 +155,10 @@ proc flush() =
       closeH(carried)
     if carried != 0:                               # moved or closed: either way no longer ours
       case o.carry
-      of carryClientEnd: sessCl[int(uint16(o.session))] = 0
-      of carryServerEnd: sessSv[int(uint16(o.session))] = 0
+      of carryClientEnd: sessCl[sessionIndex(o.session)] = 0
+      of carryServerEnd: sessSv[sessionIndex(o.session)] = 0
       of carryNone: discard
-    d.outPop()
+    if r == 0: d.outPop() else: d.outLost()
 
 proc appMain*() {.exportc.} =
   nimixAppInit()
@@ -185,6 +188,7 @@ proc appMain*() {.exportc.} =
         readPeer(clientPeer(id), clientH[who[k]], now)
         if peerGone(clientH[who[k]]):
           d.removeClient(id)
+          say "dispatcher: a client is gone\n"
           closeH(clientH[who[k]])
           clientH[who[k]] = 0
       else:
@@ -192,6 +196,7 @@ proc appMain*() {.exportc.} =
         readPeer(serverPeer(s), serverH[s], now)
         if peerGone(serverH[s]):
           d.removeServer(s)
+          say "dispatcher: a server is gone\n"
           closeH(serverH[s])
           serverH[s] = 0
     d.tick(now)

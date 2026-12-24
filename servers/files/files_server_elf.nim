@@ -24,9 +24,14 @@ const
   Turn = 8                               ## requests served from one session before the others get their turn
   KindBuffer = 1'u32                     ## Info.kind of a buffer (0 = any other handle)
 
+type Session = object
+  h: uint32                              ## its channel; 0 = closed
+  id: uint32                             ## the dispatcher's number for it; 0 = this place is free
+    ## h = 0 with an id: the program closed it, and the dispatcher has still to be told (it counts a program's sessions)
+
 var
   gRules: FolderRules
-  gSessions: array[MaxSessions, uint32]  ## handles, 0 = free
+  gSessions: array[MaxSessions, Session]
 
 proc giveBack(info: Info; i: int) =
   ## Whatever came with a message goes back or is closed, so that nobody can fill our tables.
@@ -112,11 +117,21 @@ proc readDispatcher(): bool =
     case m.kind
     of mkSessionOpen:
       var placed = false
+      if m.handle != 0:
+        for s in gSessions.mitems:
+          if s.id == 0:
+            s = Session(h: m.handle, id: m.session); placed = true
+            break
+      if not placed:
+        discard nimixHandleClose(m.handle)     # the program sees its session closed
+        # if this message is lost, the session counts for the program until it ends: no harm to anybody else
+        discard sessionClosed(NimixBootstrap, m.session)
+    of mkSessionRevoked:
+      # access was taken away, or the program let go of the dispatcher: over at once. Requests still waiting are not served.
       for s in gSessions.mitems:
-        if s == 0:
-          s = m.handle; placed = true
-          break
-      if not placed: discard nimixHandleClose(m.handle)     # the program sees its session closed
+        if s.id == m.session:
+          if s.h != 0: discard nimixHandleClose(s.h)
+          s = Session()
     of mkRequest:
       discard answer(NimixBootstrap, m.corr, uint32(ord(fsBadRequest)), [])   # files need a session: a call cannot carry a buffer
     of mkBad, mkReply, mkOpened: write("files_server: unexpected message from the dispatcher\n")
@@ -137,14 +152,17 @@ proc appMain*() {.exportc.} =
     var items: array[MaxSessions + 1, WaitItem]
     items[0] = WaitItem(h: NimixBootstrap)
     var k = 1
+    var ticks = 0xFFFF_FFFF'u32                    # for ever, unless something has to be said again
     for s in gSessions:
-      if s != 0:
-        items[k] = WaitItem(h: s); inc k
-    discard nimixWait(addr items[0], cint(k), 0xFFFF_FFFF'u32)
+      if s.h != 0:
+        items[k] = WaitItem(h: s.h); inc k
+      elif s.id != 0: ticks = 5
+    discard nimixWait(addr items[0], cint(k), ticks)
     if not readDispatcher(): break
     for s in gSessions.mitems:
-      if s != 0 and not readSession(s):
-        discard nimixHandleClose(s)
-        s = 0
+      if s.h != 0 and not readSession(s.h):
+        discard nimixHandleClose(s.h)
+        s.h = 0
+      if s.h == 0 and s.id != 0 and sessionClosed(NimixBootstrap, s.id) == 0: s = Session()
   write("files_server: the dispatcher is gone, stopping\n")
   nimixExit(0)

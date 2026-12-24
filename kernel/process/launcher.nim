@@ -141,6 +141,26 @@ var gDispReg: Handle
 
 proc khDispatcherRegistry*(h: Handle) = gDispReg = h
 
+var
+  gNextWho: uint32 = 1
+    ## The number the dispatcher knows the next program by. Never used twice, unlike a task slot.
+  gIntroducedAs: uint32                ## the number manifestGrants gave the program it was last asked about, 0 = none
+  gWho: array[process_table.MaxTasks, tuple[pid, who: uint32]]
+
+proc khIntroduced*(slot: int; pid: uint32) =
+  ## The program manifestGrants was last asked about runs as this task: from now on khRevoke can name it.
+  gWho[slot] = (pid, gIntroducedAs)
+
+proc khRevoke*(spawner: int; pid: uint32; service: ServiceKind): bool =
+  ## Take a service away from a running program: its sessions end and it cannot ask again. False if the program is not
+  ## known to the dispatcher or the dispatcher could not be told; then nothing has changed.
+  for w in gWho:
+    if w.pid != pid or w.who == 0 or pid == 0: continue
+    var msg: array[RegMsgMax, byte]
+    let n = encodeRevoke(msg, w.who, service)
+    return gDispReg != NoHandle and chWrite(gHs, gCh, spawner, gDispReg, msg.toOpenArray(0, n - 1), []) == crOk
+  false
+
 proc introduce(spawner: int; msg: openArray[byte]; grants: var array[SpawnGrantMax, Grant];
                n: var int): bool =
   ## Make a channel pair, tell the dispatcher about one end (a registration message carrying it), and
@@ -167,6 +187,7 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
   ## invalid file grants nothing. Returns how many entries of `grants` are filled. Names that have no
   ## object yet (display, input, files, net, dispatcher) are reported and skipped: they are resolved
   ## by the slices that create those objects.
+  gIntroducedAs = 0
   var path: array[128, char]
   var n = 0
   while program[n] != '\0' and n < 120: path[n] = program[n]; inc n
@@ -209,8 +230,11 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
       if gnFiles in eff: allowed.incl skFiles
       if gnNet in eff: allowed.incl skNet
       var msg: array[RegMsgMax, byte]
-      let ml = encodeRegClient(msg, allowed, 2)
-      if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result): line.add " " & nameOf(g)
+      let ml = encodeRegClient(msg, allowed, 2, gNextWho)
+      if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result):
+        gIntroducedAs = gNextWho
+        inc gNextWho
+        line.add " " & nameOf(g)
       else: line.add " (dispatcher: not running)"
     of gnServeFiles, gnServeNet:
       let svc = if g == gnServeFiles: skFiles else: skNet

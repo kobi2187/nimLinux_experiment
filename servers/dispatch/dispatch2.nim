@@ -11,6 +11,7 @@
 ##   client -> dispatcher   Call  [1, corr, service, op, qos, body]     Open [2, corr, service, qos]
 ##   dispatcher -> client   Reply [3, corr, status, svcStatus, body]    Opened [4, corr, status, session, class]
 ##   dispatcher -> server   Request [5, dcorr, client, op, class, body] SessionOpen [6, session, client, class]
+##                          SessionRevoked [9, session]
 ##   server -> dispatcher   Answer [7, dcorr, svcStatus, body]          SessionClosed [8, session]
 ## `status` is the dispatcher's outcome (`Status`); `svcStatus` is the server's own number, passed through.
 ##
@@ -23,6 +24,10 @@
 ##    server blocks only its own clients;
 ##  * an answer is accepted only from the server the request was sent to, once, while the request is alive;
 ##    a late, repeated or forged answer is dropped and counted;
+##  * a session ends at the server when its client loses the service (`revoke`) or lets go of the dispatcher. The message
+##    that says so is repeated until the server's queue takes it;
+##  * a session number is never used twice (until a 24-bit counter wraps), so a late message about an old session cannot
+##    touch a new one;
 ##  * every accepted request gets exactly one reply: the answer, or a loud failure (timeout, server gone).
 ## Static arrays only; the sizes are tunables, not structure.
 
@@ -43,7 +48,7 @@ const
 
 type
   ClientId* = distinct uint8      ## the badge the kernel stamps on this client's messages
-  SessionId* = distinct uint16
+  SessionId* = distinct uint32    ## counter shl 8 or place in the table: see sessionIndex
 
   PeerKind* = enum peClient, peServer
   Peer* = object
@@ -58,7 +63,8 @@ type
   Out* = object
     dest*: Peer
     carry*: Carry
-    session*: SessionId           ## which session's handle to attach, when carry != carryNone
+    kind*: Tag
+    session*: SessionId           ## the session it is about (Opened, SessionOpen, SessionRevoked), else 0
     len*: int
     data*: array[MsgBytes, byte]
 
@@ -81,12 +87,20 @@ type
     allowed: set[ServiceKind]
     ceiling: RequestClass         ## the most urgent class this client may use
     alive: int                    ## slots queued or in flight
-    sessions: int
+    sessions: int                 ## sessions pending or open
+    who: uint32                   ## the launcher's number for the program (0 = none): what a revoke names
+
+  SessionPhase = enum
+    spFree
+    spPending                     ## waiting for the glue to make the channel pair (brokerDone)
+    spOpen
+    spEnding                      ## over for the client; the server must still be told
+    spTelling                     ## the message to the server is in the outbox
 
   SessionState = object
-    live: bool
-    pending: bool                 ## waiting for the glue to make the channel pair (brokerDone)
-    client: ClientId
+    phase: SessionPhase
+    gen: uint32                   ## counts the uses of this place; part of the session's number
+    client: ClientId              ## means something only while pending or open: afterwards the client may be gone
     service: ServiceKind
     class: RequestClass
     ccorr: uint32
@@ -108,6 +122,8 @@ type
 
 proc `==`*(a, b: ClientId): bool {.borrow.}
 proc `==`*(a, b: SessionId): bool {.borrow.}
+proc sessionIndex*(s: SessionId): int = int(uint32(s) and 0xff)
+  ## The session's place in a table of MaxSessions.
 
 proc `==`*(a, b: Peer): bool =
   if a.kind != b.kind: return false
@@ -121,7 +137,8 @@ proc serverPeer*(s: ServiceKind): Peer = Peer(kind: peServer, service: s)
 static:
   doAssert MsgBytes >= MaxBody + 40, "a full request must fit one channel message"
   doAssert MaxSlots <= MaxQueueSize, "a queue must be able to hold every slot"
-  doAssert MaxSlots <= 255 * 256, "slot index rides in 8 bits of dcorr"
+  doAssert MaxSlots <= 256, "slot index rides in 8 bits of dcorr"
+  doAssert MaxSessions <= 256, "the place of a session rides in 8 bits of its number"
 
 # ── setup ────────────────────────────────────────────────────────────────────
 
@@ -129,11 +146,12 @@ proc dInit*(d: var Dispatcher) =
   d = Dispatcher()
   for s in ServiceKind: pqInit(d.queues[s])
 
-proc addClient*(d: var Dispatcher; allowed: set[ServiceKind]; ceiling: RequestClass; id: var ClientId): bool =
+proc addClient*(d: var Dispatcher; allowed: set[ServiceKind]; ceiling: RequestClass; id: var ClientId;
+                who = 0'u32): bool =
   ## Register a client; its id is the badge the glue must put on the client's channel end.
   for i in 0 ..< MaxClients:
     if not d.clients[i].live:
-      d.clients[i] = ClientState(live: true, allowed: allowed, ceiling: ceiling)
+      d.clients[i] = ClientState(live: true, allowed: allowed, ceiling: ceiling, who: who)
       id = ClientId(i)
       return true
   false
@@ -148,12 +166,13 @@ proc addServer*(d: var Dispatcher; s: ServiceKind): bool =
 
 proc outRoom(d: Dispatcher): bool = d.outCount < MaxOut
 
-proc outPush(d: var Dispatcher; dest: Peer; carry: Carry; session: SessionId;
+proc outPush(d: var Dispatcher; kind: Tag; dest: Peer; carry: Carry; session: SessionId;
              w: Writer; buf: array[MsgBytes, byte]): bool =
   if not w.ok or not d.outRoom:
     inc d.stats.noRoom
     return false
   let i = (d.outHead + d.outCount) mod MaxOut
+  d.outbox[i].kind = kind
   d.outbox[i].dest = dest
   d.outbox[i].carry = carry
   d.outbox[i].session = session
@@ -167,10 +186,45 @@ proc outPeek*(d: var Dispatcher): ptr Out =
   if d.outCount == 0: return nil
   addr d.outbox[d.outHead]
 
+proc releaseSession(d: var Dispatcher; i: int) =
+  ## The place is free for another session.
+  case d.sessions[i].phase
+  of spPending, spOpen: dec d.clients[int(uint8(d.sessions[i].client))].sessions
+  of spEnding, spTelling: discard                 # no longer counted for the client
+  of spFree: doAssert false, "releaseSession: the session is already free"
+  d.sessions[i].phase = spFree
+
+proc sidOf(d: Dispatcher; i: int): SessionId = SessionId((d.sessions[i].gen shl 8) or uint32(i))
+
+proc findSession(d: Dispatcher; s: SessionId): int =
+  ## Its place, or -1 if there is no such session (any more).
+  let i = sessionIndex(s)
+  if i < MaxSessions and d.sessions[i].phase != spFree and d.sidOf(i) == s: i else: -1
+
+proc outDrop(d: var Dispatcher) =
+  d.outHead = (d.outHead + 1) mod MaxOut
+  dec d.outCount
+
 proc outPop*(d: var Dispatcher) =
-  if d.outCount > 0:
-    d.outHead = (d.outHead + 1) mod MaxOut
-    dec d.outCount
+  ## The oldest message was sent.
+  if d.outCount == 0: return
+  if d.outbox[d.outHead].kind == tgSessionRevoked:
+    let i = d.findSession(d.outbox[d.outHead].session)
+    if i >= 0: d.releaseSession(i)
+  d.outDrop()
+
+proc outLost*(d: var Dispatcher) =
+  ## The oldest message could not be sent: its receiver does not read, or is gone. What must not be forgotten is put right.
+  if d.outCount == 0: return
+  let i = d.findSession(d.outbox[d.outHead].session)
+  case d.outbox[d.outHead].kind
+  of tgSessionRevoked:
+    if i >= 0: d.sessions[i].phase = spEnding     # said again at the next tick
+  of tgSessionOpen:
+    if i >= 0: d.releaseSession(i)                # the server never heard of it; the glue closes the server's end
+  of tgReply, tgOpened, tgRequest: discard        # a client that does not read; a request ends by its timeout
+  of tgNone, tgCall, tgOpen, tgAnswer, tgSessionClosed: doAssert false, "outLost: the dispatcher never sends this"
+  d.outDrop()
 
 proc outPending*(d: Dispatcher): int = d.outCount
 
@@ -183,7 +237,7 @@ proc sendReply(d: var Dispatcher; c: ClientId; ccorr: uint32; st: Status; svc: u
   w.arrayHeader(5)
   w.putUint(uint64(tgReply)); w.putUint(ccorr); w.putUint(uint64(ord(st))); w.putUint(svc)
   w.putBin(body)
-  result = d.outPush(clientPeer(c), carryNone, SessionId(0), w, buf)
+  result = d.outPush(tgReply, clientPeer(c), carryNone, SessionId(0), w, buf)
   if result: inc d.stats.replied
 
 proc sendOpened(d: var Dispatcher; c: ClientId; ccorr: uint32; st: Status; sess: SessionId;
@@ -192,8 +246,8 @@ proc sendOpened(d: var Dispatcher; c: ClientId; ccorr: uint32; st: Status; sess:
   var w = initWriter(buf)
   w.arrayHeader(5)
   w.putUint(uint64(tgOpened)); w.putUint(ccorr); w.putUint(uint64(ord(st)))
-  w.putUint(uint64(uint16(sess))); w.putUint(uint64(ord(class)))
-  result = d.outPush(clientPeer(c), carry, sess, w, buf)
+  w.putUint(uint64(uint32(sess))); w.putUint(uint64(ord(class)))
+  result = d.outPush(tgOpened, clientPeer(c), carry, sess, w, buf)
   if result: inc d.stats.replied
 
 proc sendRequest(d: var Dispatcher; s: ServiceKind; dcorr: uint32; c: ClientId; op: uint32;
@@ -204,16 +258,27 @@ proc sendRequest(d: var Dispatcher; s: ServiceKind; dcorr: uint32; c: ClientId; 
   w.putUint(uint64(tgRequest)); w.putUint(dcorr); w.putUint(uint64(uint8(c))); w.putUint(op)
   w.putUint(uint64(ord(class)))
   w.putBin(body)
-  d.outPush(serverPeer(s), carryNone, SessionId(0), w, buf)
+  d.outPush(tgRequest, serverPeer(s), carryNone, SessionId(0), w, buf)
 
 proc sendSessionOpen(d: var Dispatcher; s: ServiceKind; sess: SessionId; c: ClientId;
                      class: RequestClass): bool =
   var buf: array[MsgBytes, byte]
   var w = initWriter(buf)
   w.arrayHeader(4)
-  w.putUint(uint64(tgSessionOpen)); w.putUint(uint64(uint16(sess))); w.putUint(uint64(uint8(c)))
+  w.putUint(uint64(tgSessionOpen)); w.putUint(uint64(uint32(sess))); w.putUint(uint64(uint8(c)))
   w.putUint(uint64(ord(class)))
-  d.outPush(serverPeer(s), carryServerEnd, sess, w, buf)
+  d.outPush(tgSessionOpen, serverPeer(s), carryServerEnd, sess, w, buf)
+
+proc tellEndings(d: var Dispatcher) =
+  ## Tell the servers about sessions that are over, as far as there is room.
+  for i in 0 ..< MaxSessions:
+    if d.sessions[i].phase != spEnding or not d.outRoom: continue
+    var buf: array[MsgBytes, byte]
+    var w = initWriter(buf)
+    w.arrayHeader(2)
+    w.putUint(uint64(tgSessionRevoked)); w.putUint(uint64(uint32(d.sidOf(i))))
+    if d.outPush(tgSessionRevoked, serverPeer(d.sessions[i].service), carryNone, d.sidOf(i), w, buf):
+      d.sessions[i].phase = spTelling
 
 # ── slots ────────────────────────────────────────────────────────────────────
 
@@ -237,7 +302,9 @@ proc effectiveClass(d: Dispatcher; c: ClientId; op: uint32; hint: RequestClass; 
 # ── draining: queued -> in flight ────────────────────────────────────────────
 
 proc drain(d: var Dispatcher) =
-  ## For each service, forward the most urgent queued request while the window has room.
+  ## Tell servers which sessions are over; then, for each service, forward the most urgent queued request while the
+  ## window has room.
+  d.tellEndings()
   for s in ServiceKind:
     while d.queues[s].count > 0 and d.inFlight[s] < ServerWindow and d.serverUp[s] and d.outRoom:
       var req: DispatchRequest
@@ -272,7 +339,7 @@ proc clientCorrInUse(d: Dispatcher; c: ClientId; ccorr: uint32): bool =
   for i in 0 ..< MaxSlots:
     if d.slots[i].state != ssFree and d.slots[i].client == c and d.slots[i].ccorr == ccorr: return true
   for i in 0 ..< MaxSessions:
-    if d.sessions[i].live and d.sessions[i].pending and d.sessions[i].client == c and
+    if d.sessions[i].phase == spPending and d.sessions[i].client == c and
        d.sessions[i].ccorr == ccorr: return true
 
 proc onCall(d: var Dispatcher; c: ClientId; r: var Reader; data: openArray[byte]; now: uint64) =
@@ -352,7 +419,7 @@ proc onOpen(d: var Dispatcher; c: ClientId; r: var Reader; now: uint64) =
     return
   var idx = -1
   for i in 0 ..< MaxSessions:
-    if not d.sessions[i].live:
+    if d.sessions[i].phase == spFree:
       idx = i
       break
   if idx < 0 or not d.outRoom:
@@ -361,8 +428,8 @@ proc onOpen(d: var Dispatcher; c: ClientId; r: var Reader; now: uint64) =
   var clamped = false
   let class = d.effectiveClass(c, 0, RequestClass(qos), true, clamped)
   if clamped: inc d.stats.clamped
-  d.sessions[idx] = SessionState(live: true, pending: true, client: c, service: service,
-                                 class: class, ccorr: ccorr)
+  let gen = if d.sessions[idx].gen >= 0x00ff_ffff'u32: 1'u32 else: d.sessions[idx].gen + 1
+  d.sessions[idx] = SessionState(phase: spPending, gen: gen, client: c, service: service, class: class, ccorr: ccorr)
   inc d.clients[ci].sessions
   # The glue now makes the channel pair and calls brokerDone; nothing is sent before that.
 
@@ -389,21 +456,15 @@ proc onAnswer(d: var Dispatcher; s: ServiceKind; r: var Reader; data: openArray[
   dec d.inFlight[s]
   d.freeSlot(i)
 
-proc releaseSession(d: var Dispatcher; i: int) =
-  let c = int(uint8(d.sessions[i].client))
-  if d.clients[c].sessions > 0: dec d.clients[c].sessions
-  d.sessions[i].live = false
-  d.sessions[i].pending = false
-
 proc onSessionClosed(d: var Dispatcher; s: ServiceKind; r: var Reader) =
-  let sid = int(r.uintv(uint64(MaxSessions - 1)))
+  let i = d.findSession(SessionId(r.uintv(0xffff_ffff'u64)))
   if not r.finished:
     d.drop()
     return
-  if not d.sessions[sid].live or d.sessions[sid].pending or d.sessions[sid].service != s:
-    inc d.stats.forged
+  if i < 0 or d.sessions[i].service != s or d.sessions[i].phase == spPending:
+    inc d.stats.forged            # or late: a session that was revoked at the same moment
     return
-  d.releaseSession(sid)
+  d.releaseSession(i)
 
 proc onMessage*(d: var Dispatcher; peer: Peer; data: openArray[byte]; now: uint64) =
   ## One message from a peer the glue identified. Never raises: a malformed message, or a tag that
@@ -427,33 +488,33 @@ proc onMessage*(d: var Dispatcher; peer: Peer; data: openArray[byte]; now: uint6
 
 proc brokerDone*(d: var Dispatcher; session: SessionId; ok: bool) =
   ## The glue answers an Open: it made the channel pair (ok) or could not (not ok).
-  let i = int(uint16(session))
-  doAssert i < MaxSessions and d.sessions[i].live and d.sessions[i].pending,
-    "brokerDone: not a pending session"
+  let i = d.findSession(session)
+  doAssert i >= 0 and d.sessions[i].phase == spPending, "brokerDone: not a pending session"
   let c = d.sessions[i].client
   let s = d.sessions[i].service
-  d.sessions[i].pending = false
   if not ok or not d.serverUp[s] or d.outCount + 2 > MaxOut:
     discard d.sendOpened(c, d.sessions[i].ccorr, stUnavailable, SessionId(0), rcBackground, carryNone)
     d.releaseSession(i)
     return
+  d.sessions[i].phase = spOpen
   # Room for both was checked above, so neither push can fail half-way.
   discard d.sendOpened(c, d.sessions[i].ccorr, stOk, session, d.sessions[i].class, carryClientEnd)
   discard d.sendSessionOpen(s, session, c, d.sessions[i].class)
   d.drain()
 
 proc sessionLive*(d: Dispatcher; session: SessionId): bool =
-  int(uint16(session)) < MaxSessions and d.sessions[int(uint16(session))].live
+  d.findSession(session) >= 0
 
 proc pendingSession*(d: Dispatcher; session: SessionId): bool =
   ## True while the glue still owes brokerDone for this session.
-  sessionLive(d, session) and d.sessions[int(uint16(session))].pending
+  let i = d.findSession(session)
+  i >= 0 and d.sessions[i].phase == spPending
 
 proc nextPending*(d: Dispatcher; session: var SessionId; client: var ClientId): bool =
   ## The glue calls this after onMessage: a session waiting for its channel pair, if any.
   for i in 0 ..< MaxSessions:
-    if d.sessions[i].live and d.sessions[i].pending:
-      session = SessionId(i)
+    if d.sessions[i].phase == spPending:
+      session = d.sidOf(i)
       client = d.sessions[i].client
       return true
 
@@ -486,9 +547,34 @@ proc purgeOut(d: var Dispatcher; dest: Peer) =
       inc kept
   d.outCount = kept
 
+proc endSessions(d: var Dispatcher; c: ClientId; services: set[ServiceKind]) =
+  ## The client's sessions with these services are over; the servers are told.
+  for i in 0 ..< MaxSessions:
+    if d.sessions[i].phase notin {spPending, spOpen} or d.sessions[i].client != c or
+       d.sessions[i].service notin services: continue
+    if d.sessions[i].phase == spPending: d.releaseSession(i)        # the server never heard of it
+    else:
+      dec d.clients[int(uint8(c))].sessions
+      d.sessions[i].phase = spEnding
+
+proc revoke*(d: var Dispatcher; who: uint32; s: ServiceKind) =
+  ## The program the launcher calls `who` loses service s, now and while it runs. Unknown or gone: nothing to do.
+  if who == 0: return
+  for ci in 0 ..< MaxClients:
+    if not d.clients[ci].live or d.clients[ci].who != who: continue
+    let c = ClientId(ci)
+    d.clients[ci].allowed.excl s
+    for i in 0 ..< MaxSlots:
+      if d.slots[i].state != ssFree and d.slots[i].client == c and d.slots[i].service == s: d.failSlot(i, stDenied)
+    for i in 0 ..< MaxSessions:
+      if d.sessions[i].phase == spPending and d.sessions[i].client == c and d.sessions[i].service == s:
+        discard d.sendOpened(c, d.sessions[i].ccorr, stDenied, SessionId(0), rcBackground, carryNone)
+    d.endSessions(c, {s})
+  d.drain()
+
 proc removeClient*(d: var Dispatcher; c: ClientId) =
-  ## The client died or was closed: drop its requests (no reply: nobody is listening), its sessions
-  ## and everything addressed to it.
+  ## The client died or closed its channel: drop its requests (no reply: nobody is listening) and everything addressed to
+  ## it. Its sessions end at the server too: a program must not keep one by letting go of the dispatcher.
   let ci = int(uint8(c))
   for i in 0 ..< MaxSlots:
     if d.slots[i].state != ssFree and d.slots[i].client == c:
@@ -497,8 +583,7 @@ proc removeClient*(d: var Dispatcher; c: ClientId) =
       of ssInFlight: dec d.inFlight[d.slots[i].service]
       of ssFree: discard
       d.freeSlot(i)
-  for i in 0 ..< MaxSessions:
-    if d.sessions[i].live and d.sessions[i].client == c: d.releaseSession(i)
+  d.endSessions(c, {low(ServiceKind) .. high(ServiceKind)})
   d.purgeOut(clientPeer(c))
   d.clients[ci] = ClientState()
   d.drain()                       # window places it held are free for others now
@@ -511,7 +596,7 @@ proc removeServer*(d: var Dispatcher; s: ServiceKind) =
   for i in 0 ..< MaxSlots:
     if d.slots[i].state != ssFree and d.slots[i].service == s: d.failSlot(i, stUnavailable)
   for i in 0 ..< MaxSessions:
-    if d.sessions[i].live and not d.sessions[i].pending and d.sessions[i].service == s:
+    if d.sessions[i].phase in {spOpen, spEnding, spTelling} and d.sessions[i].service == s:
       d.releaseSession(i)
   d.drain()
 
@@ -544,10 +629,20 @@ proc checkInvariants*(d: Dispatcher) =
     doAssert d.inFlight[s] == flying[s], "the in-flight count does not match the requests in flight"
     doAssert d.inFlight[s] <= ServerWindow, "more requests in flight than the window allows"
   for i in 0 ..< MaxSessions:
-    if d.sessions[i].live:
+    case d.sessions[i].phase
+    of spFree: discard
+    of spPending, spOpen:
       let ci = int(uint8(d.sessions[i].client))
       doAssert d.clients[ci].live, "a session is alive for a client that is gone"
+      doAssert d.sessions[i].service in d.clients[ci].allowed, "a session is open to a service its client may not use"
       inc sess[ci]
+    of spEnding, spTelling:
+      doAssert d.serverUp[d.sessions[i].service], "a server that is gone must still be told that a session is over"
+      var told = 0
+      for k in 0 ..< d.outCount:
+        let o = addr d.outbox[(d.outHead + k) mod MaxOut]
+        if o.kind == tgSessionRevoked and o.session == d.sidOf(i): inc told
+      doAssert told == ord(d.sessions[i].phase == spTelling), "an ended session and its message to the server do not match"
   for ci in 0 ..< MaxClients:
     if not d.clients[ci].live:
       doAssert alive[ci] == 0 and sess[ci] == 0, "a dead client still owns requests or sessions"

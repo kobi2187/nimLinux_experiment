@@ -1141,10 +1141,21 @@ def test_files(tmp, iso, bios) -> list:
         mark = len(g.out)
         g.type("diskthief")
         assert g.wait("diskthief: refused", 30, mark), "no program starts after the server changed files: " + g.text(mark)[-900:]
+        # access taken away from a running program; another one lets go of the dispatcher to keep its session
+        mark = len(g.out)
+        g.type("filetest revoke")
+        done = g.wait("filetest-kernel: revoked", 60, mark)
+        out = g.text(mark)
+        fails = [l for l in out.splitlines() if ": FAIL" in l]
+        assert done and not fails, "revoke: " + "\n".join(fails) + "\n" + out[-900:]
+        assert "filesloses: ok" in out and "filesdodges: ok" in out, "revoke: " + out[-900:]
+        assert out.count("dispatcher: a client is gone") >= 2, "the dispatcher did not notice that programs left: " + out[-900:]
+        assert "filesclient: ok" not in out, "the other program lost its access too: " + out[-900:]
         mark = len(g.out)
         g.type("filetest stop")
         assert g.wait("filetest-kernel: ok", 60, mark), "after the server died: " + g.text(mark)[-900:]
         assert "filesclient: ok" in g.text(mark), "the client was not told: " + g.text(mark)[-900:]
+        assert "dispatcher: a server is gone" in g.text(mark), "the dispatcher did not notice: " + g.text(mark)[-900:]
         mark = len(g.out)
         g.type("ls")                               # the kernel has the disk back and can start programs from it
         assert g.wait("app exit code", 30, mark) and "secret.txt" in g.text(mark), "ls: " + g.text(mark)[-600:]

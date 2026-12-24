@@ -401,12 +401,13 @@ proc chReadBatch*(s: var HandleSpace; c: var ChannelStore; t: TaskId; h: Handle;
   crOk
 
 proc chReadable*(s: HandleSpace; c: ChannelStore; t: TaskId; h: Handle): bool =
-  ## A message is waiting, or the peer has closed (reading will not block).
+  ## A message is waiting. A closed peer is another question (chPeerClosed), with another answer: what it sent before it
+  ## closed can still be read.
   var i: int
   var b: uint64
   var o: ObjId
   if endOf(s, t, h, rtNone, i, b, o) != crOk: return false
-  c.ends[i].count > 0 or c.ends[int(c.ends[i].peer)].closed
+  c.ends[i].count > 0
 
 proc chPeerClosed*(s: HandleSpace; c: ChannelStore; t: TaskId; h: Handle): bool =
   var i: int

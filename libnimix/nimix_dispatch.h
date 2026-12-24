@@ -135,6 +135,9 @@ static inline void nimix_dispatch_decode(const unsigned char *data, int len, Nim
     } else if (tag == NIMIX_Tag_tgSessionOpen && head == 0x94) {
         m->kind = NIMIX_MsgKind_mkSessionOpen;
         m->session = nimix_mp_read_uint(&r); m->client = nimix_mp_read_uint(&r); m->reqClass = nimix_mp_read_uint(&r);
+    } else if (tag == NIMIX_Tag_tgSessionRevoked && head == 0x92) {      /* server: close that session now */
+        m->kind = NIMIX_MsgKind_mkSessionRevoked;
+        m->session = nimix_mp_read_uint(&r);
     }
     if (!r.ok || r.p != r.end) *m = empty;
 }
