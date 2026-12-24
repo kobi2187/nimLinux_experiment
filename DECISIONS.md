@@ -2916,7 +2916,8 @@ again at once, so a late message could end or hide the wrong session; the messag
 **The bug (since K2):** channel status bit 0 is documented as "a message is waiting", but was also set when the peer had closed. The
 dispatcher took a peer for gone only when bit 0 was clear, so never. Dead programs stayed in its table (16 places, then every new program is
 refused), a dead server could not be replaced, and the dispatcher never slept again, because a closed channel ends every wait.
-**Why no test saw it:** the library test called `removeClient` directly, and the QEMU test killed the dispatcher right after its clients.
+**Why no test saw it:** the library test called `removeClient` directly, and the QEMU test never
+checked whether the dispatcher had noticed that its clients and servers had left.
 **Fix:** the bit means what it says (`chReadable`). `dispserver` had the same wrong check, so the meaning was the problem, not one caller.
 **Corrects the file server entry:** "the dispatcher read its clients before its servers" was a small part of that failure; this was the cause.
 **Also:** the file server's test had a step that was skipped in silence when it could not open a session. It fails loudly now, and it was that step

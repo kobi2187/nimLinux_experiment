@@ -12,7 +12,7 @@ history; this file holds the CURRENT state only.
 - Gate before any push: all four test targets green, run once and alone (AGENTS.md, VERIFY). CI parity (`test-asan`, `test-valgrind`, `test-wasm`, `test-v2`) was re-run clean on 2026-12-01 in the rebuilt container (meson installed now).
 - 2026-11-24: the container was recreated and the toolchain reinstalled (Nim at `/opt/nimtc`, QEMU, grub, mtools, meson, clang, wasi-libc, msgpack4nim); as of 2026-12-01 every gate target and CI-parity target passes there. A fresh container needs the same steps again (no setup script yet).
 - 2026-12-24: new container again; the steps in `.github/workflows/test.yml` (apt, Nim to `/opt/nimtc`, nimble, submodules, pip) are enough to rebuild the toolchain.
-- Last gate (2026-12-24, d28c9b4): every target passes, including asan, valgrind, arc, wasm, v2; devices 49/49 on all three kernels.
+- Last gate (2026-12-24, 0358c93): every target passes, including asan, valgrind, arc, wasm, v2; devices 49/49 on all three kernels.
 - `make iso-all` builds ONE combined ISO; the per-kernel ones are `nimixos-<model>.iso`. Host-test targets run in parallel need separate `XDG_CACHE_HOME`s.
 
 ## Awaiting human (decisions only the human can make; **unanswered means OPEN: nothing is built on a recommendation**)
