@@ -1137,6 +1137,10 @@ def test_files(tmp, iso, bios) -> list:
         assert "filesrogue: done" in out, "the hostile client did not finish: " + out[-900:]
         assert "spawntest: parent ok" in out and "spawntest: child ok" in out, "starting programs beside the server: " + out[-900:]
         assert "launcher: spawntest.elf grants: spawn" in out, "its manifest was not read: " + out[-900:]
+        # and after many changes: the server must have said that the disk is whole again
+        mark = len(g.out)
+        g.type("diskthief")
+        assert g.wait("diskthief: refused", 30, mark), "no program starts after the server changed files: " + g.text(mark)[-900:]
         mark = len(g.out)
         g.type("filetest stop")
         assert g.wait("filetest-kernel: ok", 60, mark), "after the server died: " + g.text(mark)[-900:]
