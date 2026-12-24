@@ -2922,3 +2922,20 @@ checked whether the dispatcher had noticed that its clients and servers had left
 **Corrects the file server entry:** "the dispatcher read its clients before its servers" was a small part of that failure; this was the cause.
 **Also:** the file server's test had a step that was skipped in silence when it could not open a session. It fails loudly now, and it was that step
 that would have shown that closed sessions were never reported.
+
+## 2026-12-24 — The approval store, as a library (ROADMAP 14, first part)
+
+**What:** `servers/files/approvals.nim`. One approval is a program file, a folder, and read or change. It gives the folder rules the file server
+already understands. Nothing uses it yet. Built: under 250 lines behind our own boundary, nothing to adopt. A store is about 25 KB, not allocated anywhere yet.
+**Mine, all easy to change:**
+- A program is its file on the disk (`/paint.elf`), not a name it tells us. No ring-3 program can write such files.
+- The root folder is refused. So a program can never be approved for a file that sits directly in the root folder: the user's files need folders.
+- Revoking `/docs/out` while `/docs` is approved answers "still allowed", so that nobody is told a program is out when it is not.
+- One mistake in the saved text and the whole text counts as empty: the user is asked again. A text cut off inside a line is refused, because
+  half of `/docs/out` is `/docs`, which is more.
+- 64 folders over all programs, 8 for one program.
+**Left open on purpose:** it records only a yes, because whether a "no" is remembered is not decided. It names no file on the disk, because where a
+user's approvals are kept belongs to the open question about users. It does not care who says yes, the prompt or a permission list.
+**Checked:** a random test against a model, and eight faults put in by hand, all caught.
+**A test of task 13 was wrong:** it read the log the moment the kernel said "revoked" and missed the dispatcher's line, which comes when the
+dispatcher runs next. Seen once in six runs of the device suite. It now waits for each line.

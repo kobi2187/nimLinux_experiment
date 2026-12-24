@@ -61,13 +61,14 @@ class Guest:
     def text(self, start=0) -> str:
         return self.out[start:].replace(b"\x00", b"").decode(errors="replace")
 
-    def wait(self, pattern: str, timeout: float, start=0) -> bool:
+    def wait(self, pattern: str, timeout: float, start=0, times=1) -> bool:
+        """Until the pattern was printed (that many times). Two programs print in no fixed order: wait for each line."""
         deadline = time.time() + timeout
         while time.time() < deadline:
-            if pattern in self.text(start):
+            if self.text(start).count(pattern) >= times:
                 return True
             if self.proc.poll() is not None:
-                return pattern in self.text(start)
+                return self.text(start).count(pattern) >= times
             time.sleep(0.1)
         return False
 
@@ -1149,13 +1150,13 @@ def test_files(tmp, iso, bios) -> list:
         fails = [l for l in out.splitlines() if ": FAIL" in l]
         assert done and not fails, "revoke: " + "\n".join(fails) + "\n" + out[-900:]
         assert "filesloses: ok" in out and "filesdodges: ok" in out, "revoke: " + out[-900:]
-        assert out.count("dispatcher: a client is gone") >= 2, "the dispatcher did not notice that programs left: " + out[-900:]
+        assert g.wait("dispatcher: a client is gone", 20, mark, times=2), "the dispatcher did not notice that programs left: " + g.text(mark)[-900:]
         assert "filesclient: ok" not in out, "the other program lost its access too: " + out[-900:]
         mark = len(g.out)
         g.type("filetest stop")
         assert g.wait("filetest-kernel: ok", 60, mark), "after the server died: " + g.text(mark)[-900:]
-        assert "filesclient: ok" in g.text(mark), "the client was not told: " + g.text(mark)[-900:]
-        assert "dispatcher: a server is gone" in g.text(mark), "the dispatcher did not notice: " + g.text(mark)[-900:]
+        assert g.wait("filesclient: ok", 20, mark), "the client was not told: " + g.text(mark)[-900:]
+        assert g.wait("dispatcher: a server is gone", 20, mark), "the dispatcher did not notice: " + g.text(mark)[-900:]
         mark = len(g.out)
         g.type("ls")                               # the kernel has the disk back and can start programs from it
         assert g.wait("app exit code", 30, mark) and "secret.txt" in g.text(mark), "ls: " + g.text(mark)[-600:]

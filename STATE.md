@@ -21,7 +21,7 @@ history; this file holds the CURRENT state only.
 | 2026-12-24 | **When an app's permission file lists the folders it needs, who says yes?** A the user approves the list once, at first start; B the list is enough, nobody is asked | the prompt and store (ROADMAP 14) | A |
 | 2026-12-24 | Do approvals also apply to the other grants (screen, keyboard, network), or do those stay as manifest + `system.pol`? The ruling answered a question about files | nothing yet; they stay as they are | undecided |
 | 2026-11-17 | **On a user switch, what happens to the first user's running programs**: A end them, B keep running sealed, C freeze, D (yours) save their state so they close but can resume | the session/login design; per-user budgets; the launcher's per-user token list; what a program must be able to save | undecided, left for you |
-| 2026-11-17 | **What proves who logs in** (nothing, a password, a device) and where a user's token set is stored | login; the user-token file format | undecided; the foolish-user rule (a user's tokens never include the system's authority) holds either way |
+| 2026-11-17 | **What proves who logs in** (nothing, a password, a device) and where a user's token set is stored | login; the user-token file format; where file approvals are saved (ROADMAP 14) | undecided; the foolish-user rule (a user's tokens never include the system's authority) holds either way |
 | 2026-11-15 | `main` is stale: fast-forward it to `master` or delete it | nothing | fast-forward, then delete later; left as is meanwhile |
 | 2026-12-01 | **Who may ask for urgent service?** Today every program is capped at "normal" urgency by the dispatcher; the audio and render servers will need "realtime"/"interactive". Options: a line in the program's manifest plus an allowance in `system.pol` (like the other grants); or only servers the launcher marks (a program cannot ask); or a per-user setting | the audio and render servers only (nothing else) | manifest line + policy allowance, same shape as every other grant |
 | 2026-11-14 | S8c: language domains (checked safe Nim subset) for the SASOS model | S8c only | keep PROPOSED |
@@ -69,7 +69,7 @@ history; this file holds the CURRENT state only.
 | f | **Sound through an audio server** (440 Hz tone via a session) | V10 (needs K3) | K3 |
 
 ## Next in order
-ROADMAP section 5: 1 to 6 and 13 are done; 14 (the store; the prompt waits for an answer), 7; 9 to 12 fill any wait for an answer.
+ROADMAP section 5: 1 to 6 and 13 are done; 14: the store library is done; next give each program its own folder rules from it; the prompt and saving to disk wait for answers; then 7; 9 to 12 fill any wait for an answer.
 
 ## Process log (AGENTS.md experiment; see AGENTS.md, last section)
 | session | rediscovered facts | pushes without gate | test-fault reds | human repeats | ORIENT lines | runtime-only bugs a static check could catch |
