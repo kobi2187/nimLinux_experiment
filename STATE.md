@@ -69,12 +69,12 @@ history; this file holds the CURRENT state only.
 | f | **Sound through an audio server** (440 Hz tone via a session) | V10 (needs K3) | K3 |
 
 ## Next in order
-ROADMAP section 5: 1 to 5 and 6a are done; 6b, 13, 14, 7; 9 to 12 fill any wait for an answer.
+ROADMAP section 5: 1 to 6 are done; 13, 14, 7; 9 to 12 fill any wait for an answer.
 
 ## Process log (AGENTS.md experiment; see AGENTS.md, last section)
 | session | rediscovered facts | pushes without gate | test-fault reds | human repeats | ORIENT lines | runtime-only bugs a static check could catch |
 |---------|-------------------|---------------------|-----------------|---------------|--------------|------|
-| 2026-12-24 (ROADMAP 6a) | 0 | 0 | 0 | 0 | not counted | 0 |
+| 2026-12-24 (ROADMAP 6) | 0 | 0 | 0 | 0 | not counted | 0 |
 | 2026-12-24 (ROADMAP 3 and 4) | 0 | 1 (the gate ran, but on programs built before the change; the Makefile now always rebuilds them) | 0 | 0 | not counted | 1 (an array copied before it was filled) |
 | 2026-11-17 (K3, display port, guard page) | 0 | 0 | 4 (spawntest's `display`, the `read` return, the wait right, isotest's offset) | 3 (never assume a decision; questions in the template; ask in plain words) | ~600 | 2 (PS/2 topics still published; a stale offset the guard exposed) |
 | 2026-11-15 (before the revision, S8b + S3a) | 3 (default branch, bare `make`, `-fPIE` link) | 0 | 4 | 2 | ~3,700 | 3 (free RAM starved by static growth; channel-read return convention; right missing on a handle) |

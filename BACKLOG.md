@@ -66,7 +66,7 @@ L5 CLIENTS
 | M2 | input device module | L3 | **DONE (port + decoder; virtio-input)**; PS/2 not routed (R3b TODO: scancode set 1 to evdev, then PS/2 keys reach the port) | K3 | `keyboard-isolation` |
 | M3-5 | block, net, sound modules | L3 | drivers DONE; block port DONE (`kernel/disk`, `grant disk`); net and sound ports TODO | K3 | per module |
 | V1 | render server (V6 slices V6-0..g) | L4 | TODO (proposal) | K2 K3 S4 S5b M1 M2 | pixel-equal windows, hostile client refused |
-| V2 | file server with lent buffers (+ directory scopes) | L4 | **6a DONE** (`servers/files`, QEMU `files`). Left: 6b starting programs while it holds the disk; start it at boot; retire the old `servers/fs` (users: `cat.wasm`, two harness tests); real dates on files | K2 K3 M3 | path escape fails |
+| V2 | file server with lent buffers (+ directory scopes) | L4 | **DONE** (`servers/files`, QEMU `files`). Left: start it at boot; retire the old `servers/fs` (users: `cat.wasm`, two harness tests); real dates on files | K2 K3 M3 | path escape fails |
 | V3 | console server + terminal client | L4 | SCAFFOLD (kernel console/shell) | V1 M2 | typing in a window runs shell commands |
 | V4, V5 | audio server, network stack server | L4 | TODO | K3 M5 / M4 | per server |
 | C1 | SDKs: libnimix, raylib bridge (direct + remote host-tested), `PLATFORM_NIMIX` | L5 | libnimix/PLATFORM_NIMIX SCAFFOLD (direct kernel calls); bridge DONE (host) | K1 | apps unchanged when calls become contracts |

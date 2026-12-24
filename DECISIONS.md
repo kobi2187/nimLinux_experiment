@@ -2878,5 +2878,21 @@ first. A server can still die right after a session is opened, so the promise to
 **Checked by breaking it:** without the rule check, with the client's word for the buffer size, and without returning buffers, `test_files` fails
 each time. The path rules are compared with a model of how FatFs reads a path, over 300,000 random paths.
 **Limits:** one request at a time per server, 30 sessions, whole requests block the others; no open files, so nothing is left half done between
-requests; new files get a fixed date (no clock wired in). While it runs, no program can be started from disk (6b).
+requests; new files get a fixed date (no clock wired in). While it runs, no program can be started from disk (solved in the next entry).
 **Cost:** no new static memory in the kernel beyond the shell test's few handles.
+
+## 2026-12-24 — Starting programs while the file server holds the disk (ROADMAP 6b)
+
+**Changes the plan.** The plan was that the kernel loads programs through the file server. Instead the kernel reads them itself, read-only.
+**Why not through the server:** the kernel would have to wait for a program in the middle of a system call, and needs its own reader anyway to start
+the server and to go on when the server dies. It would not be safer: whoever holds the disk can already change every program on it.
+**The danger in reading beside another user:** FatFs adds a cluster to a folder on the disk before it clears it. For a moment the folder contains
+old file contents, which a program could have written to look like a manifest. So the holder says when the file system is whole (`koSettled`, sent
+by the file server after each change), and the kernel starts nothing between a write and that message. It waits up to 2 s, then refuses.
+**Also needed:** the cache is dropped before each file, and a file is read with interrupts off, so the holder changes nothing meanwhile.
+**Costs:** interrupts stay off while a program is read (they already did for programs started by programs). A holder that never says "settled"
+stops programs from starting; it could wipe the disk anyway. After a disk error during a change nothing starts until a later change succeeds.
+**What it does not give:** the goal "no file system code in the kernel" (R7) moves further away; the kernel keeps FAT for reading.
+**Checked by breaking it:** ignoring the unsettled state fails `test_disk_port`; a server that never says it fails `test_files` (the first version of
+that test missed it, because it started its program before the first change). Not tested: dropping the cache before each read.
+**Cost:** 32 bytes static memory, 240 bytes of code.
