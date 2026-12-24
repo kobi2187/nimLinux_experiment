@@ -1,7 +1,7 @@
 # BACKLOG.md — Dependency Tree of Tasks
 
-Source of truth is **taskwarrior** (`task list project:nimixos`). This file is the
-structured view — parents hold intent, leaves are executable. Layer tags encode
+This file is the source of truth for item status (taskwarrior is not installed here). `ROADMAP.md` is the overview: milestones,
+dependency graph, the next twelve tasks. Parents hold intent, leaves are executable. Layer tags encode
 dependency order: layer0 must complete before layer1, etc.
 
 Tags: CLEAR = path obvious | FUZZY = outcome known, path uncertain | OPEN = undecidable yet | PARENT = not executable directly | SPAWN = own sub-project
@@ -80,14 +80,21 @@ dispatcher logic (priority queue, QoS policy, strict wire decode); picolibc buil
 bridge (direct and remote); the pointer and keymap helpers; the handle table and channel library (S1, S2).
 
 ### Known bugs
-- **virtio-blk gives up on a slow disk** (found 2026-12-24; older than K2). `drivers/virtio/virtio_blk.nim:31` bounds the wait by
-  5,000,000 loop turns, not by time, so a slow host disk reads as "request timed out" and a program silently fails to load ("could not
-  start keylog or keyclient", seen once on a freshly restarted machine). Reproduce: add `throttling.iops-total=20` to the QEMU disk.
-  Fix: a deadline in time; and decide what happens to an abandoned request, because the device may still write its buffer later.
+- **Any program can give itself grants** (found 2026-12-24, reproduced in QEMU). `kernel/abi/nimix_abi_fs.nim` has no caller check, so a
+  program with no manifest wrote its own `.mf` and `system.pol`; its next start got `spawn display input`. Stopgap: ROADMAP task 2.
+  Fix: V2 (tasks 5 to 7).
+- **One disk timeout breaks the disk until reboot** (found 2026-12-24; older than K2). `drivers/virtio/virtio_blk.nim:31` bounds the
+  wait by 5,000,000 loop turns, not time. After giving up, `lastUsed` stays one behind, so each new request is paired with the previous
+  completion: every later read failed with `status=255` even after the disk was fast again. By reading the code (not reproduced), the
+  reused buffer could also put wrong data on disk during a write. Reproduce: QMP `block_set_io_throttle` iops=1, read, then iops=0.
+  ROADMAP task 1.
+- **`khGrant: first handle is not the bootstrap value`** is logged when a program gets several grants (seen with `spawn display input`).
+  Not investigated.
 
 ### Counts
-Done as designed (structure): S1 S2 (libraries) S5 S7 S9. Scaffold to replace: 10 items (ARCHITECTURE §0).
-Left: S2k S3 S4 S5b S6 S8 K1 K2 K3 M ports V1-V5 C2-C5.
+Counted from the table above: use its status column; the old hand-kept count was stale and is gone.
+
+**The sections below are the pre-November backlog, kept for detail. Many items are done or replaced; the table above and `ROADMAP.md` win.**
 
 ---
 

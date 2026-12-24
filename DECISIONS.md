@@ -2730,3 +2730,14 @@ the Stage 2 round trip (Call in, Request out, Answer in, Reply out): about 400 n
 **Human (verbatim), answering the Awaiting item "judge the AGENTS.md revision from the Process log":** "verdict is good".
 **Taken as:** keep the 2026-11-15 revision; the item leaves the Awaiting list. The same message said "Do k2" (done, see the K2 entry)
 and "later on user decisions, u can do the demo": the user-switching questions stay OPEN, and I take the demo (a visible result) next.
+
+## 2026-12-24 — Roadmap rewritten; correcting the record on goal 6 and the disk timeout
+
+**Asked by the human:** organize vision, roadmap, task lists, dependency graph, milestones and impact, assess the current state, and
+explain the next dozen tasks. Result: `ROADMAP.md` (the June version is archived). The order and the milestones are my proposal.
+**Correction 1.** The unchecked file calls were listed only as scaffolding to replace later. In fact they undo the grants: the launcher reads
+`system.pol` and `NAME.mf` from the disk any program can write. Probe: a program started with `grants: none` wrote both files and was
+started the second time with `grants: spawn display input`.
+**Correction 2.** The virtio-blk timeout was recorded as "a program silently fails to load". It is worse: the queue stays one completion
+behind, so every later request fails until reboot. Probe: QMP throttle to 1 request/s, read, unthrottle, read again: `status=255`.
+**Order.** Both go first. Files come before windows by choice, not because the render server technically needs them.
