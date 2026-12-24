@@ -2814,5 +2814,5 @@ the GPU.
 **3. The screen could differ from serial.** `putChar` did the screen copy and the serial byte in two steps; a task switch between them changed
 the order, or made the other program's characters skip the screen. Now one step with interrupts off. Evidence is the code plus 0 of 88
 mismatches (2 of 86 before), which alone would be too few to prove it.
-**Lesson:** when a fault is fixed in one driver, look for the same loop in the others. Not yet checked: virtio-snd and virtio-net.
+**Lesson:** when a fault is fixed in one driver, look for the same loop in the others. virtio-snd has it too (open, in BACKLOG); virtio-net does not.
 **Static memory:** 8 bytes.

@@ -94,7 +94,8 @@ bridge (direct and remote); the pointer and keymap helpers; the handle table and
 
 - FIXED 2026-12-24: a ghost interrupt on line 15 blocked every device interrupt until reboot; virtio-gpu read answers one behind after a
   timeout; screen and serial output could differ (DECISIONS 2026-12-24).
-- OPEN: check virtio-snd and virtio-net for the same "give up after N loops, then reuse the queue" bug. Not looked at yet.
+- OPEN: virtio-snd has the same bug (`drivers/virtio/virtio_snd.nim:146`: gives up after 10 million loops, then goes on using the queue).
+  Use `virtio_wait.nim` and reset on timeout. virtio-net has no such loop.
 - OPEN: the GPU's timeout path is untested; the display stays off until reboot instead of being set up again.
 
 ### Counts
