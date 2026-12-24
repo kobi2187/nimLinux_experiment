@@ -377,6 +377,7 @@ HOST_TESTS = \
   tests/test_contract.nim \
   tests/test_dispatch_c.nim \
   tests/test_files.nim \
+  tests/test_approvals.nim \
   tests/test_buffers_arena.nim \
   tests/test_gfx.nim \
   tests/test_term.nim \
