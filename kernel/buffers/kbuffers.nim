@@ -108,6 +108,10 @@ proc kbufInit*() =
   gReady = true
   klogInt(llInfo, "buffers: arena ready, blocks=", int64(gArenaBlocks))   # 2 MB blocks; owned in 4 KB pages
 
+proc kbufUsage*(): tuple[buffers, inFlight, usedPages: int] =
+  ## What the arena holds right now (kernel/process/usage.nim).
+  (gStore.liveBuffers, gStore.inFlight, gStore.usedBlocks)
+
 proc kbufReleasePid*(pid: uint32) =
   ## Task cleanup: close everything the task holds (lends return, moves in
   ## flight stay in their messages) and re-apply the running task's rights.

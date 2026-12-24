@@ -52,7 +52,7 @@ L5 CLIENTS
 | S4 | block-on-wake, wake from IRQ, sub-tick timer (V2c) | L1 | **PARTIAL: `nimixWait` (syscall 47) blocks on up to 32 channel ends with a timeout; channel writes and peer-close wake it; a blocked task uses no CPU. TODO: wake from IRQ/device ports, a finer timer and an immediate reschedule (a woken task still runs at the next 10 ms tick)** | S2k | measured in `chan-handles`: 20-tick wait = 200 ms; woken by a write at 799 ms of an 8 s timeout |
 | S5 | buffers (arena, owned/sealed/move/lend, per-block rights) | L1 | **DONE** | — | `make test-devices` buffers-* |
 | S5b | batches over channels (`nimixChanWriteBatch/ReadBatch`, 48-49) + the kernel-call counter (50): a burst of up to 16 messages crosses in ONE call, so small frames need no buffer at all | L1 | **PARTIAL: batches and the counter DONE and measured from ring 3 (10 messages in, 12 out = 1 call each). The small-buffer lane is NOT built: at block granularity (2 MB) a small buffer cannot have its own owner; it needs the granule decision (S8). DECISION: retire the separate ring queue (`ipc/buffers/ring.nim`) now that a channel with batches is the session ring** | S2k | calls per burst = 1; command buffers stop costing 2 MB (needs S8) |
-| S6 | budgets follow ownership (buffers DONE; handles, channels, sessions not charged); death releases everything (tasks' buffers, display, input DONE; handle tables TODO) | L1 | PARTIAL | S1 | no resource outlives its owner (leak test) |
+| S6 | budgets follow ownership (buffers DONE; handles, channels, sessions not charged); death releases everything (all DONE 2026-12-24, `leaks`; left: charging handles and channels to their owner) | L1 | PARTIAL | S1 | no resource outlives its owner (leak test) |
 | S7 | syscall pointer-argument checks at the gate (V14), hostile-args program | L1 | **DONE (interim: shrinks as calls become handle operations)** | — | `abi-hostile` |
 | S8 | per-task address spaces: every ring-3 task runs on its OWN page tables (`mm/addr_space.nim`, `kernel/space/kspace.nim`); only its own region, the arena blocks it holds, and the read-only time page are user-accessible | L1 | **DONE (hardware domain, 2 MB granularity, identity layout)** | — | `isolation` (7 attacks killed, victim intact), `test_addr_space`; recreating the old shared tables makes the attackers read and corrupt the victim |
 | S8b | **4 KB granularity**: PT pages under the task's PD so buffers and stacks can be mapped page by page (small-buffer lane, guard pages, exact pointer checks); then the arena granule drops from 2 MB | L1 | **DONE (buffers)**: arena granule is 4 KB (bitmap, 32768 pages, `MaxBufs` 256), rights are per-task run lists, `mm/addr_space` splits a 2 MB step into a page table only where a buffer covers it in part and merges back when alike. Stacks/guard pages still 2 MB regions (next use of the same mechanism) | S8 | `isolation` attack 8 (neighbour owns the next page of the victim's block, killed reading it), `test_addr_space` model check of 3000 random page grants | **Stack guard page DONE 2026-11-17** (1 MB stack reserve per region, guard at its bottom).
@@ -84,8 +84,13 @@ bridge (direct and remote); the pointer and keymap helpers; the handle table and
   until V2: every ring-3 program can read every file and write every ordinary one.
 - FIXED 2026-12-24: one virtio-blk timeout broke the disk until reboot (5 s deadline, then a device reset; QEMU `slow-disk`). Left: the
   shell reports a failed read as "no such program", and a stuck disk is waited for by spinning.
-- **`khGrant: first handle is not the bootstrap value`** is logged when a program gets several grants (seen with `spawn display input`).
-  Not investigated.
+- FIXED 2026-12-24: a killed program's handles, channels and buffers were never released, and the next program in its slot would have
+  inherited them (`abiProcKillPid` killed before cleaning up; QEMU `leaks`).
+- FIXED 2026-12-24: closing a channel end with `hsClose` leaked the channel (failed starts, `dispatchtest`). Kernel code uses `chClose`.
+- FIXED 2026-12-24: the `khGrant: first handle is not the bootstrap value` warning was a false alarm on every later grant.
+- OPEN: any program can kill any other, the shell included: the call takes a pid and checks nothing (read in the code, not tried).
+  It should need a process handle; do it with ROADMAP 8.
+- OPEN (S6, charging): a running program can take all 64 channels; they are released only when it ends. Needs a per-program limit.
 
 ### Counts
 Counted from the table above: use its status column; the old hand-kept count was stale and is gone.

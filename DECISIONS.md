@@ -2783,3 +2783,17 @@ keyboard and network.
 gain lines naming a folder and read or change.
 **Still OPEN:** whether the user approves that list (once, at first start) or the list is enough by itself. Not assumed either way: the
 app's author writes the file, so the second reading would let an app decide its own access, short of what `system.pol` forbids.
+
+## 2026-12-24 — Correcting the record: killed programs were never cleaned up
+
+**What we believed:** S6 said buffers, display and input were released on death, and only handle tables were left to do.
+**What was true:** that held for exit and crash. `abiProcKillPid` marked the task dead first; the cleanup of handles and buffers looks for a
+live table entry, so it found none and did nothing. One kill left 6 channels (of 64), 4 buffers and 8 handles in the slot, and
+since the slot is reused, the next program would have started with a dead program's handles. Found by the new `leaktest`, on its first
+kill.
+**Fix:** release first, then kill, with interrupts off. A program can no longer kill itself through this call (it uses exit).
+**Second leak, same test:** `hsClose` reports a freed object and expects the caller to act on it; four kernel places discarded that, so the
+channel stayed. They use `chClose` now.
+**What would have caught it earlier:** a count of every shared table, checked around every way to end. `kernel/process/usage.nim` is that
+count; a new table is an enum value, and the `case` will not compile until it is counted.
+**Not tested:** the two paths where a start fails half way (same `chClose` change, by reading). **Static memory:** none added.

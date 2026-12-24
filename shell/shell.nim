@@ -38,6 +38,8 @@ import ../kernel/handles/khandles
 import ../kernel/buffers/kbuffers
 import ../kernel/space/kspace
 import ../kernel/process/launcher
+import ../kernel/process/usage
+import ../kernel/abi/nimix_abi_proc     # abiProcKillPid: the one way to kill a program
 import ../kernel/ports/kports
 import ../input/evdev_decode
 import ../ipc/ports/input_port
@@ -67,6 +69,7 @@ type
     scDevtest       ## devtest <gpu|snd|net|input> — exercise a virtio device
     scChantest      ## chantest — handles and channels between this shell and a ring-3 program
     scIsotest       ## isotest — is one app's memory out of another running app's reach?
+    scLeaktest      ## leaktest — programs that exit, crash or are killed leave nothing behind
     scDispatchtest  ## dispatchtest — the dispatcher, a file service, a hostile server and a client that cheats
     scKeytest       ## keytest — only the program given the input port sees keys; a keylogger gets nothing
 
@@ -116,6 +119,7 @@ proc parseCommand*(buf: openArray[char], len: int): ShellCommand =
   if bufEq(buf, first, last, "isotest"): return scIsotest
   if bufEq(buf, first, last, "keytest"): return scKeytest
   if bufEq(buf, first, last, "dispatchtest"): return scDispatchtest
+  if bufEq(buf, first, last, "leaktest"): return scLeaktest
   # "run <file>", "exec <file>", "kill <pid>" — prefix match
   if last - first >= 3 and buf[first] == 'r' and buf[first+1] == 'u' and
      buf[first+2] == 'n' and buf[first+3] == ' ':  return scRun
@@ -282,8 +286,9 @@ proc runPieElf(filename: cstring; dataBuf: ptr byte; nbytes: int; appArgs: cstri
   let pid = spawnPie(me, filename, dataBuf, nbytes, appArgs, grants.toOpenArray(0, nGrants - 1))
   if pid > 0 and gSpawnGrant != NoHandle: gSpawnGrant = NoHandle
   if pid < 0:
-    var d: Destroyed                            # the policy duplicates never reached a child: release them
-    for i in 0 ..< nPol: discard hsClose(gHs, me, fromPolicy[i].h, d)
+    # What the policy step made never reached a child: release it. chClose, not hsClose: closing the last handle of a
+    # channel end has to free the channel. A handle that did move to the child is no longer ours (crBadHandle).
+    for i in 0 ..< nPol: discard chClose(gHs, gCh, me, fromPolicy[i].h)
     kprint("spawn failed\n"); return
   gLastSpawnSlot = gLastSlot
   gLastSpawnRegion = gLastRegion
@@ -713,11 +718,53 @@ proc cmdDispatchtest() =
   elif not waitTaskGone(cl.slot, cl.pid, 3000): fail("the client did not finish")
   if srv.slot >= 0 and not waitTaskGone(srv.slot, srv.pid, 500): fail("the file server did not stop")
   if rogue.slot >= 0 and not waitTaskGone(rogue.slot, rogue.pid, 1500): fail("the hostile server did not finish")
-  discard procKill(disp.slot)
+  if abiProcKillPid(disp.pid) != 0: fail("the dispatcher was already gone")
   khDispatcherRegistry(NoHandle)
-  var d: Destroyed
-  discard hsClose(gHs, me, regKept, d)
+  if chClose(gHs, gCh, me, regKept) != crOk: fail("the registration channel was already closed")
   if bad == 0: kprint("dispatchtest-kernel: ok\n")
+
+proc cmdLeaktest() =
+  ## Start `leaker` over and over; it takes one of everything, then exits, crashes or waits to be killed. After
+  ## each one every shared table must be back where it was, and the dead program's slot must hold no handle
+  ## (the next program in that slot would inherit it). Prints "leaktest-kernel: ..." for tests/qemu_devices.py,
+  ## with the totals first, so that two runs around another test show what that test left behind.
+  const
+    Rounds = 24                          # x3 ways to end: more starts than tasks (32), regions (16) or channels (64) exist
+    LeakerChannels = 6                   # what leaker.c holds once it is ready
+  var bad = 0
+  let warm = launchProgram("leaker.elf", "exit")   # the first start ever creates the shell's own launch handle, once
+  if warm.slot >= 0 and not waitTaskGone(warm.slot, warm.pid, 1000): inc bad
+  let before = usageNow()
+  kprint("leaktest-kernel: in use:")
+  for r in Resource:
+    kprint(" "); kprint($r); kprint("="); kprintInt(before[r])
+  kprint("\n")
+  for how in [cstring("exit"), cstring("fault"), cstring("hang")]:
+    let badBefore = bad
+    for round in 1 .. Rounds:
+      if bad > badBefore: break          # the first leak of each kind of ending says it all
+      let p = launchProgram("leaker.elf", how)
+      if p.slot < 0:
+        inc bad; kprint("leaktest-kernel: FAIL leaker did not start\n"); break
+      if how[0] == 'h':
+        let until = pitTicks() + 500
+        while usageNow()[rsChannels] < before[rsChannels] + LeakerChannels and pitTicks() < until: sti(); hlt()
+        if usageNow()[rsChannels] < before[rsChannels] + LeakerChannels:
+          inc bad; kprint("leaktest-kernel: FAIL leaker never got ready\n")
+        for _ in 1 .. 3: (sti(); hlt())  # it is asleep now, holding everything
+        if abiProcKillPid(p.pid) != 0:
+          inc bad; kprint("leaktest-kernel: FAIL leaker was not there to kill\n")
+      elif not waitTaskGone(p.slot, p.pid, 1000):
+        inc bad; kprint("leaktest-kernel: FAIL leaker did not finish\n")
+      if hsHandleCount(gHs, p.slot) != 0:
+        inc bad; kprint("leaktest-kernel: FAIL a dead program's slot still holds handles after "); kprint($how); kprint("\n")
+      let after = usageNow()
+      for r in Resource:
+        if after[r] != before[r]:
+          inc bad
+          kprint("leaktest-kernel: FAIL after "); kprint($how); kprint(" round "); kprintInt(round); kprint(": ")
+          kprint($r); kprint(" "); kprintInt(before[r]); kprint(" -> "); kprintInt(after[r]); kprint("\n")
+  kprint(if bad == 0: "leaktest-kernel: finished, nothing left behind\n" else: "leaktest-kernel: finished, LEAKS\n")
 
 proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
                  first, last: int; physMgr: PhysicalMemManager) =
@@ -738,6 +785,7 @@ proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
   of scIsotest: cmdIsotest()
   of scKeytest: cmdKeytest()
   of scDispatchtest: cmdDispatchtest()
+  of scLeaktest: cmdLeaktest()
   of scNetinfo: cmdNetinfo()
   of scDevtest:
     var dev: array[16, char]

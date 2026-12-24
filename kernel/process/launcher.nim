@@ -151,9 +151,9 @@ proc introduce(spawner: int; msg: openArray[byte]; grants: var array[SpawnGrantM
   if chCreate(gHs, gCh, spawner, rtChannelDefault, rtChannelDefault, 0, 0, forDispatcher, forProgram) != crOk: return false
   let sent = chWrite(gHs, gCh, spawner, gDispReg, msg, [SendHandle(h: forDispatcher, rights: both)])
   if sent != crOk:
-    var d: Destroyed
-    discard hsClose(gHs, spawner, forDispatcher, d)
-    discard hsClose(gHs, spawner, forProgram, d)
+    # chClose, so that the channel itself is freed with its two ends (both are ours: chCreate just made them)
+    discard chClose(gHs, gCh, spawner, forDispatcher)
+    discard chClose(gHs, gCh, spawner, forProgram)
     return false
   grants[n] = Grant(h: forProgram, rights: both)
   inc n

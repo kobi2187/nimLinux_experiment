@@ -7,5 +7,5 @@ attacked in QEMU by a hostile server and a cheating client (`dispatchtest`); Sta
 (`tools/demo_keys.py`, output in `docs/demo/`): typed text reaches the granted window, a keylogger with no grant sees nothing.
 K2 merged to `master` in PR #14; the demo output follows in its own PR. `ROADMAP.md` is new
 (milestones, graph, next tasks). Two defects found on the way are fixed and tested: a program could write itself grants, and one disk
-timeout broke the disk until reboot. The human ruled that file access is by user approval, remembered until revoked. Next: ROADMAP 3, 4,
-5, 6, 13. Waiting on the human: whether the user approves an app's permission list or the list is enough (blocks the prompt in 14), user switching and login, urgent service, `main`, S8c, V6.
+timeout broke the disk until reboot. The human ruled that file access is by user approval, remembered until revoked. Task 3 is done:
+`leaktest` found that killed programs were never cleaned up, now fixed. Next: ROADMAP 4, 5, 6, 13. Waiting on the human: whether the user approves an app's permission list or the list is enough (blocks the prompt in 14), user switching and login, urgent service, `main`, S8c, V6.

@@ -6,6 +6,7 @@ import ../../kernel/process_table
 import task_cleanup
 import ../../mm/region_allocator
 import app_args
+import ../../arch/x86_64/cpu_primitives
 
 proc bufEmit*(dst: ptr UncheckedArray[char]; pos: var int; cap: int; s: cstring) =
   var i = 0
@@ -75,10 +76,15 @@ proc abiSchedStats*(buf: pointer; len: int): int {.nimcall.} =
   pos
 
 proc abiProcKillPid*(pid: uint32): int {.nimcall.} =
-  ## Kill a task by PID. Frees its region. Returns 0=ok, -1=not found.
+  ## Kill a task by PID and release everything it owns. Returns 0=ok, -1=not found (or the caller itself: a
+  ## program ends itself with exit, this call could not return to it).
+  ## Release FIRST: the cleanup finds the task's handles and buffers through its live table entry. Killing first
+  ## left them all in the slot, for the next program started there to inherit. Interrupts are off so that the
+  ## victim cannot run with half its resources gone (the shell calls this with them on).
+  let fl = disableInterrupts()
+  defer: restoreInterrupts(fl)
   let slot = procFindPid(pid)
-  if slot < 0: return -1
-  let regionSlot = int(procTable.tasks[slot].regionSlot)
-  discard procKill(slot)
-  releaseTaskResources(pid, regionSlot)   # same cleanup as a normal exit
+  if slot < 0 or slot == int(procTable.current): return -1
+  releaseTaskResources(pid, int(procTable.tasks[slot].regionSlot))   # same cleanup, same order as a normal exit
+  discard procKill(slot)                                             # true: procFindPid just found it
   0

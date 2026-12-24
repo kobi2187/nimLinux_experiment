@@ -434,6 +434,13 @@ proc chClose*(s: var HandleSpace; c: var ChannelStore; t: TaskId; h: Handle): Ch
   settle(s, c)
   crOk
 
+proc chDropFlight*(s: var HandleSpace; c: var ChannelStore; f: Flight) =
+  ## A handle that left one table and could not enter another: release it and what that frees.
+  var d: Destroyed
+  hsDropFlight(s, f, d)
+  note(d)
+  settle(s, c)
+
 proc chCloseAll*(s: var HandleSpace; c: var ChannelStore; t: TaskId) =
   ## The task died: close all its handles, release the handles riding in messages it sent and that
   ## nobody has read (their bytes stay), release what that frees, cascade.

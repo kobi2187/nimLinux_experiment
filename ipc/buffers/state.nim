@@ -401,6 +401,8 @@ proc liveBuffers*(s: BufStore): int =
   for b in s.bufs:
     if b.live: inc result
 
+proc usedBlocks*(s: BufStore): int = s.arena.blocks - s.arena.freeBlocks
+
 proc inFlight*(s: BufStore): int =
   for f in s.flights:
     if f.used: inc result

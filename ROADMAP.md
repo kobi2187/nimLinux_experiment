@@ -83,12 +83,12 @@ B and D come first by choice, so that windows are not built over open file acces
 |---|------|--------|-----------|-----------------------|
 | 1 | **DONE.** Fix the disk timeout: wait by time; reset or drain the queue after giving up, so a late answer is never matched to a new request | yes | a QEMU test chokes the disk, frees it, and reads correctly afterwards | one slow moment killed the disk until reboot, and could fail any test at random |
 | 2 | **DONE.** Refuse ring-3 writes to `system.pol`, `*.mf` and program files | yes | a QEMU attacker with no grants stays at `grants: none` on its second start | any program could give itself every grant; a small stopgap closes that while 5 to 7 are built |
-| 3 | Death cleanup: handles, channels, sessions (S6) | yes | a leak test starts and kills programs many times; every table returns to its starting count | servers stay up while clients come and go; a small leak per client ends in a full table |
+| 3 | **DONE.** Death cleanup: handles, channels, sessions (S6) | yes | a leak test starts and kills programs many times; every table returns to its starting count | servers stay up while clients come and go; a small leak per client ends in a full table |
 | 4 | Generate a C header for the dispatcher messages | yes | the C side passes the same test vectors as the Nim side | C programs cannot talk to the dispatcher yet, and `libnimix/fs.c` must (task 7) |
 | 5 | Block device port (M3), same pattern as keyboard and display | yes | only the holder can read sectors; an attacker without it cannot | the file server needs the disk without the kernel's file code; needs 1 |
 | 6 | File server behind the dispatcher (V2) | yes | a client reads through it; `../` escapes fail; a dead server gives "unavailable" | the first real test of the dispatcher design; faults are cheapest to find with one service |
 | 7 | Move `libnimix`, `ls`, `cat` to the file service, then remove the file syscalls | after 14 | a program without an approval cannot open anything | this is the actual fix; task 2 is only a stopgap, and reading is still open until this lands |
-| 8 | Remove the named channels (`chanSend`), after moving or retiring their users (old file server, audio, ping) | yes | the syscalls are gone and `abifuzz` confirms it | any program can post to any named server; leftover old paths get copied |
+| 8 | Remove the named channels (`chanSend`) and the open `kill` call (any program can kill any other today), after moving or retiring their users (old file server, audio, ping) | yes | the syscalls are gone and `abifuzz` confirms it | any program can post to any named server; leftover old paths get copied |
 | 9 | Run a woken program immediately (S4) | yes | a test counts zero timer ticks between wake and run | every request through a server waits up to 10 ms per hop; a key press makes several hops and the budget is 33 ms |
 | 10 | Timer finer than 10 ms (S4) | yes | a 2 ms sleep does not wait for the 10 ms tick | a 60 fps frame is 16.7 ms, so a 10 ms tick cannot pace it; audio needs it too |
 | 11 | Spike: Nim + picolibc + raylib in one program, drawing one frame (V6-0) | yes | it draws a frame on NimixOS, or we know why not | the biggest technical unknown of the render server; "no" changes its language, so find out early |
@@ -96,7 +96,7 @@ B and D come first by choice, so that windows are not built over open file acces
 | 13 | Revoke a session the dispatcher has handed out | yes | after a revoke the program's next file request fails, while it is running | "until revoked" has to mean now, not after the program restarts; the dispatcher keeps no hold on a session today |
 | 14 | Approval prompt and store | store yes, prompt after section 6 | first use asks; a yes survives a reboot; a revoke stops it; a program cannot draw or answer the prompt itself | this is the human's ruling of 2026-12-24 |
 
-**Order.** 1 and 2 are done. Then 3, 4 and 5, then 6, 13, 14 and 7. Tasks 9 to 12 do not depend on the file work, so
+**Order.** 1, 2 and 3 are done. Then 4 and 5, then 6, 13, 14 and 7. Tasks 9 to 12 do not depend on the file work, so
 they fill any wait for an answer.
 
 **Left out on purpose:** the full render server, event server and WASM host (each needs decisions first); audio and network

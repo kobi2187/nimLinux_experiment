@@ -79,14 +79,14 @@ proc khGrant*(fromTask: int; h: Handle; childSlot: int; rights: Rights): bool =
   ## creating the task and letting it run.
   if fromTask < 0 or childSlot < 0 or childSlot >= HsMaxTasks: return false
   doAssert hsAttach(gHs, childSlot) == heOk, "khGrant: the child's slot is not a task"
+  let first = hsHandleCount(gHs, childSlot) == 0
   var f: Flight
   if hsTransferOut(gHs, fromTask, h, rights, f) != heOk: return false
   var nh: Handle
   if hsTransferIn(gHs, childSlot, f, nh) != heOk:
-    var d: Destroyed
-    hsDropFlight(gHs, f, d)
+    chDropFlight(gHs, gCh, f)
     return false
-  if nh != BootstrapHandle:
+  if first and nh != BootstrapHandle:
     klog(llWarn, "khGrant: first handle is not the bootstrap value")
   true
 

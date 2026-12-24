@@ -44,6 +44,10 @@ proc capTableInit*() =
   for i in 0 ..< MaxCaps:
     gCapTable.entries[i] = CapEntry(valid: false, token: NullCap, pid: 0, regionSlot: -1)
 
+proc capLiveCount*(): int =
+  for e in gCapTable.entries:
+    if e.valid: inc result
+
 proc makeToken*(serial: uint32; slot: int): CapToken =
   CapToken((uint64(serial) shl 32) or uint64(slot))
 

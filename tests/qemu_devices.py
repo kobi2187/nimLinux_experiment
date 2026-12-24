@@ -843,6 +843,36 @@ def test_self_grant(tmp, iso, bios) -> list:
         g.close()
 
 
+def test_leaks(tmp, iso, bios) -> list:
+    """Programs that exit, crash or are killed leave nothing behind. `leaktest` runs one that takes everything
+    72 times and compares every shared table after each. The totals it prints first are compared across the
+    dispatcher and spawn tests too: what those programs leave shows as a difference."""
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
+
+    def leaktest():
+        mark = len(g.out)
+        g.type("leaktest")
+        done = g.wait("leaktest-kernel: finished", 150, mark)
+        fails = [l for l in g.text(mark).splitlines() if "FAIL" in l]
+        assert done and not fails, "\n".join(fails[:12]) or "leaktest did not finish: " + g.text(mark)[-700:]
+        return re.search(r"leaktest-kernel: in use:(.*)", g.text(mark)).group(1).strip()
+
+    try:
+        first = leaktest()
+        for cmd, ok in (("dispatchtest", "dispatchtest-kernel: ok"), ("spawntest parent", "spawntest: child ok")):
+            mark = len(g.out)
+            g.type(cmd)
+            assert g.wait(ok, 90, mark), f"{cmd}: " + g.text(mark)[-500:]
+        time.sleep(2.0)                        # the last of them exit
+        again = leaktest()
+        assert again == first, f"the dispatcher or spawn test left something:\n  before {first}\n  after  {again}"
+        return [("leaks", True, "144 programs exited, crashed or were killed holding everything; every table came back")]
+    except Exception as e:                     # noqa: BLE001
+        return [("leaks", False, str(e))]
+    finally:
+        g.close()
+
+
 def test_slow_disk(tmp, iso, bios) -> list:
     """The host's disk stops answering, then comes back. While it is stuck a program fails to load, loudly; the
     driver resets the device, so afterwards the same program loads and runs (it used to stay broken until reboot,
@@ -1097,6 +1127,7 @@ def main():
             results += test_spawn(tmp, a.iso, a.bios)
             results += test_self_grant(tmp, a.iso, a.bios)
             results += test_slow_disk(tmp, a.iso, a.bios)
+            results += test_leaks(tmp, a.iso, a.bios)
             results += test_dispatcher(tmp, a.iso, a.bios)
             results += test_keyboard_isolation(tmp, a.iso, a.bios)
             results += test_display_isolation(tmp, a.iso, a.bios)
