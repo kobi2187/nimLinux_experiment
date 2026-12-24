@@ -3,6 +3,7 @@
 ## same arguments must give the same bytes, and the same bytes must be read the same way, damaged ones included.
 import std/[os, unittest, random, hashes]
 import ../servers/dispatch/[dispatch2, dispatch_wire, dispatch_contract]
+from ../apps/nim/nimixos/dispatch_api as api import nil
 
 const Root = currentSourcePath().parentDir.parentDir
 {.passC: "-I" & Root & "/libnimix -I" & Root & "/kernel/abi".}
@@ -81,6 +82,20 @@ suite "dispatcher from C":
     let fresh = readFile(Root / "libnimix" / "nimix_dispatch_contract.h") == generateDispatchHeader()
     check fresh
     if not fresh: echo "STALE: run `make gen-contract` and commit libnimix/nimix_dispatch_contract.h"
+
+  test "the functions Nim programs call send what the encoder made":
+    # not only the encoder: once it was right and its callers sent zeros (2026-12-24)
+    var buf: array[MsgBytes, byte]
+    template sentIs(rc, n: int) =
+      check rc == 0 and n > 0 and int(sentLen) == n and sent[0 ..< n] == buf[0 ..< n]
+      sentLen = 0
+    for len in [0, 1, MaxBody]:
+      let body = bodyOf(len)
+      sentIs api.call(1, 300, 1, 9, 2, body), encodeCall(buf, 300, 1, 9, 2, body)
+      sentIs api.answer(1, 300, 4, body), encodeAnswer(buf, 300, 4, body)
+    sentIs api.open(1, 300, 1, 2), encodeOpen(buf, 300, 1, 2)
+    sentIs api.sessionClosed(1, 300), encodeSessionClosed(buf, 300)
+    check api.call(1, 1, 1, 1, 1, bodyOf(MaxBody + 1)) < 0 and sentLen == 0
 
   test "C sends the same bytes as Nim":
     var buf: array[MsgBytes, byte]

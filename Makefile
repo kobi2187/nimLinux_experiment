@@ -84,7 +84,7 @@ test-wasm: wasm-apps
 	python3 tests/test_wasm_apps.py build/apps
 
 .SECONDEXPANSION:
-build/apps/%.wasm: apps/wasm/$$*/$$*.nim apps/wasm/nimix_wasm.nim apps/wasm/nimix_wasm_rt.c kernel/abi/nimix_page_arena.h
+build/apps/%.wasm: apps/wasm/$$*/$$*.nim apps/wasm/nimix_wasm.nim apps/wasm/nimix_wasm_rt.c kernel/abi/nimix_page_arena.h FORCE
 	@mkdir -p build/apps
 	$(NIM_WASM) -o:$@ $<
 
@@ -105,6 +105,8 @@ build/nimix_abi_weak.o: kernel/abi/nimix_abi_weak.c
 	@mkdir -p build
 	gcc -c -fPIC -ffreestanding -fno-stack-protector -o $@ $<
 
+# Every Nim app rule has FORCE: make cannot see what a Nim file imports, and a hand-written list goes stale
+# (2026-12-24: a full test run passed on a program built before the change). Nim's own cache keeps it short.
 NIM_APP = $(NIM) c --skipParentCfg --skipUserCfg \
           --os:standalone --mm:arc --threads:off --cpu:amd64 --noMain \
           -d:StandaloneHeapSize=1048576 -d:nimAllocPagesViaMalloc \
@@ -179,7 +181,7 @@ CFLAGS_rlmouse = $(CFLAGS_rldemo)
 LIBS_rlbench = $(LIBS_rldemo)
 CFLAGS_rlbench = $(CFLAGS_rldemo)
 
-$(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))): build/apps/%.elf: apps/c/$$*/$$*.c build/libnimix/libnimix.a build/nimix_abi_weak.o $$(LIBS_$$*)
+$(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))): build/apps/%.elf: apps/c/$$*/$$*.c build/libnimix/libnimix.a build/nimix_abi_weak.o $$(LIBS_$$*) $$(wildcard apps/c/$$*/*.h)
 	@mkdir -p build/apps
 	gcc $(C_FLAGS) $(CFLAGS_$*) -c -o build/apps/$*.o $<
 	gcc -nostdlib -pie -fPIC -Wl,--gc-sections -Wl,--strip-debug -Wl,-u,appMain -o $@ build/apps/$*.o $(LIBS_$*) build/libnimix/libnimix.a \
@@ -189,29 +191,29 @@ c-apps: $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS)))
 
 NIM_APP_TEST = $(NIM_APP) -d:nimixUserspace
 
-build/apps/user_tests.elf: tests/user_tests/main.nim tests/user_tests/panicoverride.nim tests/test_protocol.nim kernel/abi/nimix_abi.h build/nimix_abi_stub.o
+build/apps/user_tests.elf: tests/user_tests/main.nim tests/user_tests/panicoverride.nim tests/test_protocol.nim kernel/abi/nimix_abi.h build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
 	$(NIM_APP_TEST) -o:$@ $<
 
-build/apps/ping_server.elf: servers/ping/ping_server_elf.nim servers/ping/ping_logic.nim kernel/abi/nimix_abi.h build/nimix_abi_stub.o
+build/apps/ping_server.elf: servers/ping/ping_server_elf.nim servers/ping/ping_logic.nim kernel/abi/nimix_abi.h build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
 	$(NIM_APP) --path:$(CURDIR)/servers/ping --path:$(CURDIR)/apps/nim -o:$@ $<
 
 # System tools: apps/nim/<name>/<name>.nim → build/apps/<name>.elf
-$(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))): build/apps/%.elf: apps/nim/$$*/$$*.nim kernel/abi/nimix_abi_stub.c build/nimix_abi_stub.o
+$(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))): build/apps/%.elf: apps/nim/$$*/$$*.nim kernel/abi/nimix_abi_stub.c build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
 	$(NIM_APP) --path:$(CURDIR)/apps/nim/$* -o:$@ $<
 
-build/apps/mount_test.elf: apps/mount_test.nim kernel/abi/nimix_abi_stub.c build/nimix_abi_stub.o
+build/apps/mount_test.elf: apps/mount_test.nim kernel/abi/nimix_abi_stub.c build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
 	$(NIM_APP) -o:$@ $<
 
 # The dispatcher (K2): the Stage 2 state machine over handles; no CPS, no stdlib.
-build/apps/dispatch_server.elf: servers/dispatch/dispatch_server_elf.nim servers/dispatch/dispatch2.nim servers/dispatch/dispatch_reg.nim servers/dispatch/mp_strict.nim servers/dispatch/priority_queue.nim servers/dispatch/qos_policy.nim apps/nim/nimix_time.nim build/nimix_abi_stub.o
+build/apps/dispatch_server.elf: servers/dispatch/dispatch_server_elf.nim servers/dispatch/dispatch2.nim servers/dispatch/dispatch_reg.nim servers/dispatch/mp_strict.nim servers/dispatch/priority_queue.nim servers/dispatch/qos_policy.nim apps/nim/nimix_time.nim build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
 	$(NIM_APP) --path:$(CURDIR)/servers/dispatch --path:$(CURDIR)/apps/nim -o:$@ $<
 
-build/apps/fs_server.elf: servers/fs/fs_server_elf.nim servers/fs/fs_logic.nim  build/nimix_abi_stub.o
+build/apps/fs_server.elf: servers/fs/fs_server_elf.nim servers/fs/fs_logic.nim  build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
 	$(NIM_APP) --path:$(CURDIR)/servers/fs --path:$(CURDIR)/servers/dispatch --path:$(CURDIR)/apps/nim -o:$@ $<
 

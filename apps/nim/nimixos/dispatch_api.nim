@@ -38,24 +38,30 @@ proc readRaw*(h: uint32; buf: var openArray[byte]; info: var Info): int =
   ## A plain message on a session channel (no dispatcher framing). 0 on success, negative otherwise.
   int(nimixChanRead(h, addr buf[0], buf.len.cint, addr info))
 
-proc send(h: uint32; buf: array[MsgBytes, byte]; len: int): int =
+proc send(h: uint32; buf: openArray[byte]; len: int): int =
+  ## Encode first, in its own statement: in `send(h, buf, encodeCall(buf, ...))` Nim may copy an array argument
+  ## before encodeCall fills it, and then zeros are sent.
   if len == 0: -1 else: write(h, buf.toOpenArray(0, len - 1))
 
 proc call*(h: uint32; corr, svc, op, qos: uint32; body: openArray[byte] = []): int =
   var buf: array[MsgBytes, byte]
-  send(h, buf, encodeCall(buf, corr, svc, op, qos, body))
+  let n = encodeCall(buf, corr, svc, op, qos, body)
+  send(h, buf, n)
 
 proc open*(h: uint32; corr, svc, qos: uint32): int =
   var buf: array[MsgBytes, byte]
-  send(h, buf, encodeOpen(buf, corr, svc, qos))
+  let n = encodeOpen(buf, corr, svc, qos)
+  send(h, buf, n)
 
 proc answer*(h: uint32; dcorr, svcStatus: uint32; body: openArray[byte]): int =
   var buf: array[MsgBytes, byte]
-  send(h, buf, encodeAnswer(buf, dcorr, svcStatus, body))
+  let n = encodeAnswer(buf, dcorr, svcStatus, body)
+  send(h, buf, n)
 
 proc sessionClosed*(h: uint32; session: uint32): int =
   var buf: array[MsgBytes, byte]
-  send(h, buf, encodeSessionClosed(buf, session))
+  let n = encodeSessionClosed(buf, session)
+  send(h, buf, n)
 
 proc readMsg*(h: uint32; m: var Msg): bool =
   ## One message from the dispatcher, if one is waiting. False when nothing is waiting; a message that

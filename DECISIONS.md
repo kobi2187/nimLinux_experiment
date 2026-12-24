@@ -2830,3 +2830,14 @@ any message, so one attached to a bad message leaked.
 **Proven in QEMU:** `cdispclient` (C) runs in `dispatchtest` before the Nim client. **Static memory:** none in the kernel.
 **Found while checking the test:** Nim's compile cache does not see a changed C header, so the test first passed on a header with a fault put in.
 The headers' hash is now part of the compile flags. Any later test that compiles C from Nim needs the same.
+
+## 2026-12-24 — Correct the record: ROADMAP 4 was pushed broken for Nim programs
+
+**What happened:** `e7f3574` was reported as passing 47/47 device tests. GitHub got 45/47 (`leaks`, `dispatcher`). The local run had used a
+`dispclient.elf` built three hours before the change.
+**The bug:** `send(h, buf, encodeCall(buf, ...))` in `apps/nim/nimixos/dispatch_api.nim`. With `--mm:arc` Nim copies `buf` before `encodeCall` fills
+it, so every Nim client sent zeros. The encoder is now called in its own statement and `send` takes an `openArray`.
+**Why it was not seen here:** the Makefile rules for Nim programs listed only the main file, so a change in an imported file did not rebuild them.
+All Nim program rules now have `FORCE`, like the kernel (about 6 s for all of them); C programs also depend on headers in their own folder.
+**What would have caught it:** the host test compared the encoders, not the functions programs call. It does now. `make test` builds with refc, which
+does not copy here; `make test-asan` builds with arc, as the programs are, and fails on the bug.
