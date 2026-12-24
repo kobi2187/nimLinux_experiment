@@ -142,6 +142,9 @@ int main(void) {
     NEG(nimixCapRecv(0xDEADBEEFDEADBEEFull, buf, 8), "capRecv(forged token)");
     NEG(nimixCapSend("abifuzz", 0xDEADBEEFDEADBEEFull, "x", 1), "capSend(forged token)");
     NEG(nimixPortEvent(0xFFFFFFFFu, buf, 256), "portEvent(forged handle)");
+    NEG(nimixBufSize(0, 0), "bufSize(0)");
+    NEG(nimixBufSize(0xFFFFFFFFu, 0), "bufSize(forged handle)");
+    NEG(nimixBufSize(0xFFFFFFFFu, -1), "bufSize(forged handle, odd flag)");
     NEG(nimixPortCall(0xFFFFFFFFu, buf, 12, 256), "portCall(forged handle)");
     NEG(nimixPortCall(NIMIX_BOOTSTRAP_HANDLE, buf, 12, 256), "portCall(no port held)");
     /* handles: this program was started by the shell with none, so every value is foreign */
