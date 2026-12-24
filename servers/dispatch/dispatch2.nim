@@ -11,6 +11,7 @@
 ##   client -> dispatcher   Call  [1, corr, service, op, qos, body]     Open [2, corr, service, qos]
 ##   dispatcher -> client   Reply [3, corr, status, svcStatus, body]    Opened [4, corr, status, session, class]
 ##   dispatcher -> server   Request [5, dcorr, client, op, class, body] SessionOpen [6, session, client, class]
+##                          (client: the launcher's number for the program, never used twice)
 ##                          SessionRevoked [9, session]
 ##   server -> dispatcher   Answer [7, dcorr, svcStatus, body]          SessionClosed [8, session]
 ## `status` is the dispatcher's outcome (`Status`); `svcStatus` is the server's own number, passed through.
@@ -88,7 +89,7 @@ type
     ceiling: RequestClass         ## the most urgent class this client may use
     alive: int                    ## slots queued or in flight
     sessions: int                 ## sessions pending or open
-    who: uint32                   ## the launcher's number for the program (0 = none): what a revoke names
+    who: uint32                   ## the launcher's number for the program (0 = none): what a revoke names, and what servers are told
 
   SessionPhase = enum
     spFree
@@ -255,7 +256,7 @@ proc sendRequest(d: var Dispatcher; s: ServiceKind; dcorr: uint32; c: ClientId; 
   var buf: array[MsgBytes, byte]
   var w = initWriter(buf)
   w.arrayHeader(6)
-  w.putUint(uint64(tgRequest)); w.putUint(dcorr); w.putUint(uint64(uint8(c))); w.putUint(op)
+  w.putUint(uint64(tgRequest)); w.putUint(dcorr); w.putUint(d.clients[int(uint8(c))].who); w.putUint(op)
   w.putUint(uint64(ord(class)))
   w.putBin(body)
   d.outPush(tgRequest, serverPeer(s), carryNone, SessionId(0), w, buf)
@@ -265,7 +266,7 @@ proc sendSessionOpen(d: var Dispatcher; s: ServiceKind; sess: SessionId; c: Clie
   var buf: array[MsgBytes, byte]
   var w = initWriter(buf)
   w.arrayHeader(4)
-  w.putUint(uint64(tgSessionOpen)); w.putUint(uint64(uint32(sess))); w.putUint(uint64(uint8(c)))
+  w.putUint(uint64(tgSessionOpen)); w.putUint(uint64(uint32(sess))); w.putUint(d.clients[int(uint8(c))].who)
   w.putUint(uint64(ord(class)))
   d.outPush(tgSessionOpen, serverPeer(s), carryServerEnd, sess, w, buf)
 

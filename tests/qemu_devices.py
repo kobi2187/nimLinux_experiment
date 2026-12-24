@@ -1092,8 +1092,8 @@ def test_disk_port(tmp, iso, bios) -> list:
 
 
 def test_files(tmp, iso, bios) -> list:
-    """V2: files through the file server. The server (grants: serve-files, disk) is started with the rules
-    "read:/docs change:/docs/out". A client asks while there is no server (unavailable), then reads, lists, copies a big
+    """V2: files through the file server. The server (grants: serve-files, disk) is told by the launcher that
+    filesclient may read /docs and change /docs/out. A client asks while there is no server (unavailable), then reads, lists, copies a big
     file, makes and removes things, tries to get out of its folders in every way we know, and lies about its buffers; a
     hostile client floods the server at the same time and dies in the middle of a request. Then the server is killed: the
     client is told, and the kernel has the disk back. The host prepares the disk and checks it afterwards."""
@@ -1114,6 +1114,11 @@ def test_files(tmp, iso, bios) -> list:
     mtool("mcopy", "-i", disk, os.path.join(tmp, "notes.txt"), os.path.join(tmp, "big.bin"), "::docs/")
     mtool("mcopy", "-i", disk, os.path.join(tmp, "secret.txt"), "::")
     policy = mtool("mtype", "-i", disk, "::system.pol")
+    # the same program under another name is another program: nothing is approved for it
+    for ext in ("elf", "mf"):
+        copy = os.path.join(tmp, "other." + ext)
+        mtool("mcopy", "-n", "-i", disk, "::filesclient." + ext, copy)
+        mtool("mcopy", "-i", disk, copy, "::filesother." + ext)
     fnv = 2166136261
     for b in big:
         fnv = ((fnv ^ b) * 16777619) & 0xFFFFFFFF
@@ -1149,7 +1154,7 @@ def test_files(tmp, iso, bios) -> list:
         out = g.text(mark)
         fails = [l for l in out.splitlines() if ": FAIL" in l]
         assert done and not fails, "revoke: " + "\n".join(fails) + "\n" + out[-900:]
-        assert "filesloses: ok" in out and "filesdodges: ok" in out, "revoke: " + out[-900:]
+        assert "filesloses: ok" in out and "filesdodges: ok" in out and "filesasks: ok" in out, "revoke: " + out[-900:]
         assert g.wait("dispatcher: a client is gone", 20, mark, times=2), "the dispatcher did not notice that programs left: " + g.text(mark)[-900:]
         assert "filesclient: ok" not in out, "the other program lost its access too: " + out[-900:]
         mark = len(g.out)

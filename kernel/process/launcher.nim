@@ -28,6 +28,7 @@ import ../../mm/region_allocator
 import ../../mm/sip_heap
 import ../../core/log
 import ../../launch/manifest
+import file_access
 import ../ports/kports
 import ../../ipc/ports/port
 
@@ -139,17 +140,34 @@ var gDispReg: Handle
   ## The launcher's end of the dispatcher's registration channel (held in the spawner's table). Set once
   ## by the shell when it starts the dispatcher; NoHandle until then.
 
-proc khDispatcherRegistry*(h: Handle) = gDispReg = h
+proc khDispatcherRegistry*(h: Handle) =
+  gDispReg = h
+  if h == NoHandle: faHangUp(khMe())            # without a dispatcher there is no file server either
 
 var
   gNextWho: uint32 = 1
     ## The number the dispatcher knows the next program by. Never used twice, unlike a task slot.
   gIntroducedAs: uint32                ## the number manifestGrants gave the program it was last asked about, 0 = none
   gWho: array[process_table.MaxTasks, tuple[pid, who: uint32]]
+  gFileServer: bool                    ## that program was also given the file server's rule channel
+
+proc forgetGone(me: int) =
+  ## Numbers of programs that ended, or that never started, mean nothing any more.
+  if gIntroducedAs != 0: faProgramGone(me, gIntroducedAs)
+  gIntroducedAs = 0
+  gFileServer = false
+  for slot in 0 ..< process_table.MaxTasks:
+    let t = addr procTable.tasks[slot]
+    if gWho[slot].who != 0 and not (t.used and t.pid == gWho[slot].pid):
+      faProgramGone(me, gWho[slot].who)
+      reset gWho[slot]
 
 proc khIntroduced*(slot: int; pid: uint32) =
   ## The program manifestGrants was last asked about runs as this task: from now on khRevoke can name it.
   gWho[slot] = (pid, gIntroducedAs)
+  gIntroducedAs = 0
+  if gFileServer: faServerRuns(khMe())
+  gFileServer = false
 
 proc khRevoke*(spawner: int; pid: uint32; service: ServiceKind): bool =
   ## Take a service away from a running program: its sessions end and it cannot ask again. False if the program is not
@@ -187,7 +205,7 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
   ## invalid file grants nothing. Returns how many entries of `grants` are filled. Names that have no
   ## object yet (display, input, files, net, dispatcher) are reported and skipped: they are resolved
   ## by the slices that create those objects.
-  gIntroducedAs = 0
+  forgetGone(spawner)
   var path: array[128, char]
   var n = 0
   while program[n] != '\0' and n < 120: path[n] = program[n]; inc n
@@ -234,14 +252,29 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
       if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result):
         gIntroducedAs = gNextWho
         inc gNextWho
+        if skFiles in allowed: faProgramStarts(spawner, gIntroducedAs, program)
         line.add " " & nameOf(g)
       else: line.add " (dispatcher: not running)"
     of gnServeFiles, gnServeNet:
       let svc = if g == gnServeFiles: skFiles else: skNet
+      var rules = NoHandle                     # the file server gets a second channel, right after the dispatcher's
+      if g == gnServeFiles:
+        rules = faServerStarts(spawner)
+        if rules == NoHandle:
+          line.add " (" & nameOf(g) & ": there is a file server already, or no channel)"
+          continue
       var msg: array[RegMsgMax, byte]
       let ml = encodeRegServer(msg, svc)
-      if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result): line.add " " & nameOf(g)
-      else: line.add " (" & nameOf(g) & ": no dispatcher)"
+      if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result):
+        line.add " " & nameOf(g)
+        if rules != NoHandle:
+          grants[result] = Grant(h: rules, rights: rtRead or rtWait); inc result
+          gFileServer = true
+      else:
+        line.add " (" & nameOf(g) & ": no dispatcher)"
+        if rules != NoHandle:
+          discard chClose(gHs, gCh, spawner, rules)      # nobody gets it
+          faHangUp(spawner)
     of gnFiles, gnNet:
       line.add " (" & nameOf(g) & " is reached through the dispatcher)"
   if result == 0 and line[^1] == ':': line.add " none"

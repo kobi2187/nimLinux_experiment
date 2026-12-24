@@ -1,10 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0
 ## The file server's pure parts: which paths are accepted, what a folder rule covers, and the messages.
 import std/[unittest, random, strutils]
-import ../servers/files/[file_path, file_wire]
+import ../servers/files/[file_path, file_wire, program_rules]
 
 proc path(s: string): FilePath = discard parsePath(s, result)
-proc rules(s: string): FolderRules = doAssert parseRules(s, result), s
+proc rules(s: string): FolderRules =
+  ## "read:/docs change:/docs/out"
+  for w in s.splitWhitespace:
+    let parts = w.split(':')
+    var allows = {parseEnum[Need]("need" & parts[0].capitalizeAscii)}
+    for i in 0 ..< result.n:
+      if result.r[i].folder.toString == parts[1]: allows = allows + result.r[i].allows
+    doAssert result.setRule(path(parts[1]), allows), w
 proc may(r: FolderRules; s: string; need: Need): bool =
   var p: FilePath
   parsePath(s, p) and r.mayUse(p, need)
@@ -53,15 +60,17 @@ suite "file server, pure parts":
     for s in ["/system.pol", "/SYSTEM.POL", "/ls.elf", "/a/b.mf", "/cat.wasm", "/CAT~1.WAS"]:
       check not r.may(s, needChange) and r.may(s, needRead)
 
-  test "no rules, a mistake in the rules: nothing":
+  test "no rules: nothing; a folder's rule is set, replaced and removed":
     check not rules("").may("/", needRead) and not rules("").may("/a", needChange)
-    for s in ["read", "read:", "read:docs", "Read:/a", "write:/a", "read:/a ", " read:/a", "read:/a  read:/b", "read:/a change:/../b",
-              "read:/a,read:/b" & "\0", "read:/a change", repeat("read:/a ", 8) & "read:/a"]:
-      var r = rules("read:/")
-      checkpoint s.escape
-      check not parseRules(s, r) and r.n == 0
-      check not r.may("/a", needRead)
-    check rules(repeat("read:/a ", 7) & "read:/b").n == MaxFolders
+    var r = rules("read:/a read:/b read:/c")
+    check r.setRule(path("/A"), {needChange}) and r.n == 3 and not r.may("/a/x", needRead) and r.may("/a/x", needChange)
+    check r.setRule(path("/a"), {}) and r.n == 2 and not r.may("/a/x", needChange) and r.may("/b/x", needRead) and r.may("/c/x", needRead)
+    check r.setRule(path("/none"), {}) and r.n == 2
+    check not r.setRule(FilePath(), {needRead})
+    for i in r.n ..< MaxFolders: check r.setRule(path("/f" & $i), {needRead})
+    let full = r
+    check not r.setRule(path("/more"), {needRead}) and r == full
+    check r.setRule(path("/b"), {needRead, needChange}) and r.may("/b/x", needChange)
 
   test "whatever is allowed is what FatFs would open, and it is inside the folder":
     # random paths from the pieces that make escapes
@@ -118,3 +127,43 @@ suite "file server, pure parts":
     check decodeEntry(buf.toOpenArray(a, a + b - 1), e) == b and e.kind == fkFile and e.size == 70_000 and e.name[8] == 't'
     check encodeEntry(buf.toOpenArray(a + b, buf.high), fkFile, 1, repeat('n', 60)) == 0
     check decodeEntry(buf.toOpenArray(a, a + b - 2), e) == 0
+
+  test "rules per program: each has its own, also when they change":
+    var buf: array[RuleMsgBytes, byte]
+    var p: ProgramRules
+    proc tell(who: uint32; folder: string; allows: set[Need]): bool =
+      let n = encodeFolder(buf, who, path(folder), allows)
+      n > 0 and p.apply(decodeRuleMsg(buf.toOpenArray(0, n - 1)))
+    proc gone(who: uint32): bool =
+      let n = encodeGone(buf, who)
+      p.apply(decodeRuleMsg(buf.toOpenArray(0, n - 1)))
+    check tell(7, "/docs", {needRead}) and tell(70_000, "/docs/out", {needChange})
+    check p.mayUse(7, path("/docs/a"), needRead) and not p.mayUse(7, path("/docs/out/a"), needChange)
+    check p.mayUse(70_000, path("/docs/out/a"), needChange) and not p.mayUse(70_000, path("/docs/a"), needRead)
+    for who in [0'u32, 1, 8]: check not p.mayUse(who, path("/docs/a"), needRead)
+    check tell(7, "/docs", {}) and not p.mayUse(7, path("/docs/a"), needRead)
+    check gone(70_000) and gone(5) and p == ProgramRules()
+    for who in 1'u32 .. MaxPrograms: check tell(who, "/" & repeat('a', MaxPathBytes - 1), {needRead, needChange})
+    check not tell(99, "/docs", {needRead}) and not p.mayUse(99, path("/docs/a"), needRead)
+    check gone(3) and tell(99, "/docs", {needRead}) and p.mayUse(99, path("/docs/a"), needRead)
+
+  test "a damaged rule message is refused or is another whole rule, never a crash":
+    var rnd = initRand(3)
+    var buf: array[RuleMsgBytes, byte]
+    let msgs = [encodeFolder(buf, 9, path("/docs/out"), {needChange}), encodeGone(buf, 9), encodeComplete(buf)]
+    for k, n in msgs:
+      let m = case k
+        of 0: encodeFolder(buf, 9, path("/docs/out"), {needChange})
+        of 1: encodeGone(buf, 9)
+        else: encodeComplete(buf)
+      check m == n and decodeRuleMsg(buf.toOpenArray(0, n - 1)).kind == [rmFolder, rmGone, rmComplete][k]
+      for cut in 0 ..< n: check decodeRuleMsg(buf.toOpenArray(0, cut - 1)).kind == rmBad
+      check decodeRuleMsg(buf.toOpenArray(0, n)).kind == rmBad
+      for _ in 0 ..< 2000:
+        var bad = buf
+        bad[rnd.rand(n - 1)] = byte(rnd.rand(255))
+        let d = decodeRuleMsg(bad.toOpenArray(0, n - 1))
+        if d.kind == rmFolder: doAssert d.folder.valid and d.program != 0
+    check decodeRuleMsg([0x94'u8, 1, 0, 0xc4, 2, 0x2f, 0x61, 1]).kind == rmBad       # nobody
+    check decodeRuleMsg([0x94'u8, 1, 1, 0xc4, 2, 0x2f, 0x61, 4]).kind == rmBad       # an unknown use
+    check decodeRuleMsg([0x94'u8, 1, 1, 0xc4, 2, 0x61, 0x61, 1]).kind == rmBad       # not a path

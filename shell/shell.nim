@@ -38,6 +38,7 @@ import ../kernel/handles/khandles
 import ../kernel/buffers/kbuffers
 import ../kernel/space/kspace
 import ../kernel/process/launcher
+import ../kernel/process/file_access
 from ../servers/dispatch/dispatch_reg import skFiles
 import ../kernel/disk/disk
 import ../kernel/process/usage
@@ -732,25 +733,33 @@ type FiletestStep = enum ftStart, ftRevoke, ftStop
 proc cmdFiletest(step: FiletestStep) =
   ## `filetest` starts the dispatcher, two clients and then the file server (which takes the disk, so it is last);
   ## `filetest revoke` takes files away from one running program, while another closes its dispatcher channel;
-  ## `filetest stop` kills the server under the waiting client. Prints "filetest-kernel: ..." for tests/qemu_devices.py.
+  ## then a program that was never approved asks, is approved, and loses the approval, all while it runs;
+  ## `filetest stop` kills the server under the waiting client, starts another one and hangs up on it. Prints "filetest-kernel: ..." for tests/qemu_devices.py.
   var bad = 0
   proc fail(what: string) =
     inc bad
     kprint("filetest-kernel: FAIL "); kprint(what); kprint("\n")
   let me = khMe()
+  proc prog(s: string): ProgramFile = doAssert parseProgram(s, result), s
+  proc dir(s: string): FilePath = doAssert parsePath(s, result), s
+  proc pause(ticks: uint64) =
+    let until = pitTicks() + ticks
+    while pitTicks() < until: sti(); hlt()
   if step == ftStart:
     if gFiletest.reg != NoHandle: fail("already running"); return
     var regGiven: Handle
     if chCreate(gHs, gCh, me, rtChannelDefault, rtChannelDefault, 0, 0, gFiletest.reg, regGiven) != crOk:
       fail("no channel for the registration"); return
     khDispatcherRegistry(gFiletest.reg)
+    discard faApprove(me, prog("/filesclient.elf"), dir("/docs"), needRead)      # in place of a user who says yes
+    discard faApprove(me, prog("/filesclient.elf"), dir("/docs/out"), needChange)
     gSpawnGrant = regGiven
     gFiletest.disp = launchProgram("dispatch_server.elf", "")
     gFiletest.client = launchProgram("filesclient.elf", "")
     gFiletest.rogue = launchProgram("filesclient.elf", "rogue")
     let settle = pitTicks() + 50                      # the client asks once while there is no server
     while pitTicks() < settle: sti(); hlt()
-    gFiletest.server = launchProgram("files_server.elf", "read:/docs change:/docs/out")
+    gFiletest.server = launchProgram("files_server.elf", "")
     for p in [gFiletest.disp, gFiletest.client, gFiletest.rogue, gFiletest.server]:
       if p.slot < 0: fail("a program did not start")
     if bad == 0: kprint("filetest-kernel: started\n")
@@ -766,11 +775,25 @@ proc cmdFiletest(step: FiletestStep) =
     if not khRevoke(me, loses.pid, skFiles): fail("the dispatcher was not told")
     if not waitTaskGone(loses.slot, loses.pid, 1500): fail("the program that loses its access did not finish")
     if not waitTaskGone(dodges.slot, dodges.pid, 1500): fail("the program that dodges did not finish")
+    let asks = launchProgram("filesother.elf", "asks")
+    if asks.slot < 0: fail("filesother.elf did not start"); return
+    pause(100)
+    if faApprove(me, prog("/filesother.elf"), dir("/docs"), needRead) != apAdded: fail("not approved")
+    pause(100)
+    if faRevoke(me, prog("/filesother.elf"), dir("/docs"), needRead) != rvRevoked: fail("not revoked")
+    if not waitTaskGone(asks.slot, asks.pid, 1500): fail("the program that asks did not finish")
     if bad == 0: kprint("filetest-kernel: revoked\n")
     return
   if not waitTaskGone(gFiletest.rogue.slot, gFiletest.rogue.pid, 1000): fail("the hostile client did not finish")
   if abiProcKillPid(gFiletest.server.pid) != 0: fail("the file server was already gone")
   if not waitTaskGone(gFiletest.client.slot, gFiletest.client.pid, 1000): fail("the client did not finish")
+  kportConsoleEnsure(me)                               # the dead server's disk is back
+  let again = launchProgram("files_server.elf", "")
+  if again.slot < 0: fail("the file server did not start again")
+  pause(100)
+  if waitTaskGone(again.slot, again.pid, 0) or not procTable.tasks[again.slot].used: fail("the second file server did not stay")
+  faHangUp(me)
+  if not waitTaskGone(again.slot, again.pid, 500): fail("the file server went on without anybody to tell it the rules")
   if abiProcKillPid(gFiletest.disp.pid) != 0: fail("the dispatcher was already gone")
   khDispatcherRegistry(NoHandle)
   if chClose(gHs, gCh, me, gFiletest.reg) != crOk: fail("the registration channel was already closed")

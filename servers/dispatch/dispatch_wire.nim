@@ -25,7 +25,7 @@ type
     status*: uint32          ## Reply/Opened: a `Status` (0 = ok)
     svcStatus*: uint32       ## Reply: the server's own number
     session*: uint32         ## Opened / SessionOpen / SessionRevoked (the server must close that session now)
-    client*: uint32          ## Request / SessionOpen: which client
+    client*: uint32          ## Request / SessionOpen: which program, by the launcher's number (never used twice)
     op*: uint32
     class*: uint32           ## Opened: granted class; Request / SessionOpen: class
     body*: array[MaxBody, byte]

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0
 ## filesclient — a program that uses the file server and also attacks it (tests/qemu_devices.py, test_files). The server is
-## started with the rules "read:/docs change:/docs/out". Prints "filesclient: FAIL <what>" for each broken expectation.
+## told that this program may read /docs and change /docs/out. Prints "filesclient: FAIL <what>" for each broken expectation.
 ##   filesclient         waits for the server, checks everything, then waits for the server to die
 ##   filesclient loses   works with two sessions until its access is taken away; then nothing may work any more
 ##   filesclient dodges  closes its dispatcher channel and tries to keep its session
+##   filesclient asks    (as filesother.elf) has a session but no approval; gets one, and loses it, while it runs
 ##   filesclient rogue   floods the server and never reads an answer, gives buffers away, and dies in the middle of it
 import nimix_common
 import nimix_entry
@@ -92,6 +93,21 @@ proc dodges() =
   let r = a.untilRefused()
   check r.last == fsUnavailable, "dodges: it kept its session without the dispatcher"
   write(if fails == 0: "filesdodges: ok\n" else: "filesdodges: FAILED\n")
+
+proc asks() =
+  var a: Files
+  check openFiles(a) == fsOk, "asks: no session"
+  check a.request(foStat, "/docs/notes.txt").status == fsDenied, "asks: it was let in on another program's approval"
+  for _ in 0 ..< 1500:
+    if a.request(foStat, "/docs/notes.txt").status == fsOk: break
+    nimixSleep(1)
+  check a.request(foStat, "/docs/notes.txt").status == fsOk, "asks: the approval did not arrive"
+  check a.request(foMakeFolder, "/docs/out/mine").status == fsDenied, "asks: reading was approved, not changing"
+  let r = a.untilRefused()
+  check r.last == fsDenied, "asks: after the approval was taken back: " & $ord(r.last)
+  check r.worked > 5, "asks: it hardly worked before: " & $r.worked
+  check a.request(foStat, "/docs").status == fsDenied, "asks: the folder itself"
+  write(if fails == 0: "filesasks: ok\n" else: "filesasks: FAILED\n")
 
 proc main() =
   var f: Files
@@ -230,5 +246,6 @@ proc appMain*() {.exportc.} =
   of 'r': rogue()
   of 'l': loses()
   of 'd': dodges()
+  of 'a': asks()
   else: main()                                           # any other argument, or none
   nimixExit(if fails == 0: 0 else: 1)

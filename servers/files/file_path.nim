@@ -80,30 +80,19 @@ func mayUse*(rules: FolderRules; p: FilePath; need: Need): bool =
       return true
   false
 
-func parseRules*(s: openArray[char]; rules: var FolderRules): bool =
-  ## "read:/docs change:/docs/out", words separated by single spaces (so a folder with a space cannot be named here).
-  ## Any mistake: no rules at all. An empty text is fine and allows nothing.
-  rules = FolderRules()
-  template refuse() =
-    rules = FolderRules()
-    return false
-  var i = 0
-  while i < s.len:
-    var e = i
-    while e < s.len and s[e] != ' ': inc e
-    var colon = i
-    while colon < e and s[colon] != ':': inc colon
-    if colon == e or rules.n == MaxFolders: refuse()
-    template verbIs(v: string): bool =
-      (colon - i == v.len and (block:
-        var eq = true
-        for k in 0 ..< v.len:
-          if s[i + k] != v[k]: eq = false
-        eq))
-    let need = if verbIs("read"): needRead elif verbIs("change"): needChange else: refuse()
-    if not parsePath(s.toOpenArray(colon + 1, e - 1), rules.r[rules.n].folder): refuse()
-    rules.r[rules.n].allows = {need}
-    inc rules.n
-    if e < s.len and e + 1 == s.len: refuse()                               # a trailing space
-    i = e + 1
+func setRule*(rules: var FolderRules; folder: FilePath; allows: set[Need]): bool =
+  ## From now on exactly this for exactly this folder; {} removes its rule. False (and nothing changed) if there is no room.
+  if not folder.valid: return false
+  for i in 0 ..< rules.n:
+    if same(rules.r[i].folder, folder):
+      if allows == {}:
+        dec rules.n
+        rules.r[i] = rules.r[rules.n]
+        rules.r[rules.n] = FolderRule()
+      else: rules.r[i].allows = allows
+      return true
+  if allows == {}: return true
+  if rules.n == MaxFolders: return false
+  rules.r[rules.n] = FolderRule(folder: folder, allows: allows)
+  inc rules.n
   true

@@ -169,8 +169,10 @@ const
 proc newD(): Dispatcher =
   dInit(result)
 
+var lastWho = 70_000'u32
 proc client(d: var Dispatcher; allowed: set[ServiceKind]; ceiling = rcInteractive): ClientId =
-  doAssert d.addClient(allowed, ceiling, result)
+  inc lastWho
+  doAssert d.addClient(allowed, ceiling, result, lastWho)
 
 # ── scenarios ────────────────────────────────────────────────────────────────
 
@@ -183,7 +185,7 @@ block round_trip:
   let outs = d.takeAll()
   check outs.len == 1 and outs[0].tag == TRequest and outs[0].dest == serverPeer(skFiles),
     "the request is forwarded to the server"
-  check outs[0].f[1] == uint64(uint8(c)), "the server is told which client, from the badge"
+  check outs[0].f[1] == lastWho, "the server is told which program, by the launcher's number"
   check outs[0].f[2] == 5 and outs[0].body == @[byte 9, 8], "op and body pass through"
   d.checkInvariants()
   d.onMessage(serverPeer(skFiles), answerMsg(outs[0].f[0], 4242, [byte 1]), 1)
@@ -547,7 +549,7 @@ block model:
     var who = initTable[int, uint32]()               # client id -> the launcher's number
     var may = initTable[int, set[ServiceKind]]()
     var nextWho = 1'u32
-    var held: array[ServiceKind, Table[uint64, int]] # what each server believes: session -> client
+    var held: array[ServiceKind, Table[uint64, int]] # what each server believes: session -> the program's number
     proc deaf(d: var Dispatcher) =
       ## Nobody reads: every message is lost.
       while d.outPeek() != nil:
@@ -662,7 +664,10 @@ block model:
       # whenever everything has been sent: no server holds a session of a client that is gone or may not have it
       if d.outPeek() == nil:
         for s in ServiceKind:
-          for sid, c in held[s]:
+          for sid, w in held[s]:
+            var c = -1
+            for id, number in who:
+              if number == uint32(w): c = id
             check c in who and s in may[c], "a server still holds a session its client may not have"
             check d.sessionLive(SessionId(sid)), "a server holds a session the dispatcher has forgotten"
     # drain: stop every server; every request still owed must now be answered

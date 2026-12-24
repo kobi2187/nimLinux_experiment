@@ -3,16 +3,16 @@
 ## serve-files). A program opens a session through the dispatcher and then talks to this server directly
 ## (file_wire.nim). It says nothing about who it is or what it may do: the session it speaks on decides.
 ##
-## WHAT A PROGRAM MAY USE is decided here, per request, by folder rules (file_path.nim). Until the approval store exists
-## (ROADMAP 14) every session gets the same rules, and they come from whoever starts this server, as its argument:
-## "read:/docs change:/docs/out". Started without an argument it lets nobody touch anything.
+## WHAT A PROGRAM MAY USE is decided here, per request, by folder rules (program_rules.nim). The launcher sends them on a
+## channel of their own and changes them while programs run. A program without rules gets a session and nothing else. When
+## that channel is closed this server stops, because it could no longer hear that an access was taken away.
 ##
 ## The server trusts nothing a program sends. In particular it asks the kernel how big a lent buffer is and whether it may
 ## be used (nimixBufSize): touching it on the program's word could kill the server for everybody.
 import nimix_common
 import nimix_entry
 import nimixos/dispatch_api
-import file_path, file_wire, fat
+import file_path, file_wire, program_rules, fat
 
 proc nimixBufSize(h: uint32; write: cint): cint {.importc, cdecl.}
 proc nimixBufMap(h: uint32): pointer {.importc, cdecl.}
@@ -20,17 +20,19 @@ proc nimixBufReturn(h: uint32): cint {.importc, cdecl.}
 proc nimixBufClose(h: uint32): cint {.importc, cdecl.}
 
 const
-  MaxSessions = 30                       ## one wait covers 32 handles: these, and the dispatcher
+  RulesHandle = NimixBootstrap + 1       ## the launcher's rules (kernel/process/file_access.nim)
+  MaxSessions = 30                       ## one wait covers 32 handles: these, the dispatcher and the rules
   Turn = 8                               ## requests served from one session before the others get their turn
   KindBuffer = 1'u32                     ## Info.kind of a buffer (0 = any other handle)
 
 type Session = object
   h: uint32                              ## its channel; 0 = closed
   id: uint32                             ## the dispatcher's number for it; 0 = this place is free
+  who: uint32                            ## the program: which rules apply
     ## h = 0 with an id: the program closed it, and the dispatcher has still to be told (it counts a program's sessions)
 
 var
-  gRules: FolderRules
+  gRules: ProgramRules
   gSessions: array[MaxSessions, Session]
 
 proc giveBack(info: Info; i: int) =
@@ -39,7 +41,7 @@ proc giveBack(info: Info; i: int) =
     if nimixBufReturn(info.got[i]) != 0: discard nimixBufClose(info.got[i])   # it was given or shared, not lent
   else: discard nimixHandleClose(info.got[i])
 
-proc serve(q: var Request; buffer: uint32): Reply =
+proc serve(who: uint32; q: var Request; buffer: uint32): Reply =
   result = Reply(corr: q.corr)
   var p: FilePath
   if not parsePath(q.path.toOpenArray(0, q.pathLen - 1), p):
@@ -47,7 +49,7 @@ proc serve(q: var Request; buffer: uint32): Reply =
   let need = case q.op
     of foStat, foRead, foList: needRead
     of foReplace, foAppend, foMakeFolder, foRemove: needChange
-  if not gRules.mayUse(p, need):
+  if not gRules.mayUse(who, p, need):
     result.status = fsDenied; return
   var size = 0
   var mem: pointer
@@ -83,7 +85,7 @@ proc serve(q: var Request; buffer: uint32): Reply =
   # FatFs has written everything back when a call returns. After a disk error we cannot say that the disk is whole.
   if need == needChange and result.status != fsDiskError: filesDiskSettled()
 
-proc readSession(h: uint32): bool =
+proc readSession(h, who: uint32): bool =
   ## Serve what is waiting on one session; false when the session is over.
   for _ in 0 ..< Turn:
     let st = nimixChanStatus(h)
@@ -98,7 +100,7 @@ proc readSession(h: uint32): bool =
     var rep: Reply
     if decodeRequest(buf.toOpenArray(0, int(info.n) - 1), q) and
        handles == ord(q.op.needsBuffer) and (handles == 0 or info.kind[0] == KindBuffer):
-      rep = serve(q, if handles == 1: info.got[0] else: 0)
+      rep = serve(who, q, if handles == 1: info.got[0] else: 0)
     else:
       rep = Reply(corr: q.corr, status: fsBadRequest)
     for i in 0 ..< handles: giveBack(info, i)       # before the answer, so that the program can use its buffer when it sees it
@@ -120,7 +122,7 @@ proc readDispatcher(): bool =
       if m.handle != 0:
         for s in gSessions.mitems:
           if s.id == 0:
-            s = Session(h: m.handle, id: m.session); placed = true
+            s = Session(h: m.handle, id: m.session, who: m.client); placed = true
             break
       if not placed:
         discard nimixHandleClose(m.handle)     # the program sees its session closed
@@ -136,22 +138,40 @@ proc readDispatcher(): bool =
       discard answer(NimixBootstrap, m.corr, uint32(ord(fsBadRequest)), [])   # files need a session: a call cannot carry a buffer
     of mkBad, mkReply, mkOpened: write("files_server: unexpected message from the dispatcher\n")
 
+proc readRules(complete: var bool): bool =
+  ## Everything the launcher sent. False when it hung up.
+  while true:
+    let st = nimixChanStatus(RulesHandle)
+    if st < 0: return false
+    if (st and 1) == 0: return (st and 2) == 0
+    var buf: array[RuleMsgBytes, byte]
+    var info: Info
+    if readRaw(RulesHandle, buf, info) != 0: return false
+    let m = decodeRuleMsg(buf.toOpenArray(0, int(info.n) - 1))
+    if m.kind == rmComplete: complete = true
+    if not gRules.apply(m): write("files_server: a rule could not be used\n")
+
+proc hungUp() =
+  write("files_server: no more word about who may use what, stopping\n")
+  nimixExit(4)
+
 proc appMain*() {.exportc.} =
   nimixAppInit()
-  var args: array[256, char]
-  let n = nimixGetArgs(addr args[0], args.len - 1)
-  if not parseRules(args.toOpenArray(0, max(n, 0) - 1), gRules):
-    write("files_server: the folder rules are wrong\n")
-    nimixExit(2)
-  if gRules.n == 0: write("files_server: no folder rules, so nobody may use any file\n")
   if not fatMount():
     write("files_server: no disk, or no file system on it\n")
     nimixExit(3)
+  var complete = false
+  while not complete:                              # sessions that are opened meanwhile wait at the dispatcher's channel
+    if not readRules(complete): hungUp()
+    if not complete:
+      var it = WaitItem(h: RulesHandle)
+      discard nimixWait(addr it, 1, 0xFFFF_FFFF'u32)
   write("files_server: ready\n")
   while true:
-    var items: array[MaxSessions + 1, WaitItem]
+    var items: array[MaxSessions + 2, WaitItem]
     items[0] = WaitItem(h: NimixBootstrap)
-    var k = 1
+    items[1] = WaitItem(h: RulesHandle)
+    var k = 2
     var ticks = 0xFFFF_FFFF'u32                    # for ever, unless something has to be said again
     for s in gSessions:
       if s.h != 0:
@@ -159,8 +179,9 @@ proc appMain*() {.exportc.} =
       elif s.id != 0: ticks = 5
     discard nimixWait(addr items[0], cint(k), ticks)
     if not readDispatcher(): break
+    if not readRules(complete): hungUp()           # after the sessions: a program's rules were sent before it could open one
     for s in gSessions.mitems:
-      if s.h != 0 and not readSession(s.h):
+      if s.h != 0 and not readSession(s.h, s.who):
         discard nimixHandleClose(s.h)
         s.h = 0
       if s.h == 0 and s.id != 0 and sessionClosed(NimixBootstrap, s.id) == 0: s = Session()
