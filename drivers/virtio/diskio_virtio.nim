@@ -10,23 +10,23 @@
 import virtio_blk
 import ../../core/debug
 
-var diskKernelMayUse*: proc(): bool {.nimcall.}
-  ## Installed by kernel/disk: false while a program holds the disk port. nil (before that): the kernel may.
+var diskKernelMayUse*: proc(write: bool): bool {.nimcall.}
+  ## Installed by kernel/disk: may the kernel's file code use the disk now? nil (before that): it may.
 
-proc refused(): bool = diskKernelMayUse != nil and not diskKernelMayUse()
+proc refused(write: bool): bool = diskKernelMayUse != nil and not diskKernelMayUse(write)
 
 proc nimixBlkReady(): cint {.exportc, cdecl.} =
   when defined(virtioTrace):  # -d:virtioTrace: per-request trace
     earlyPutString("[TRACE diskio] nimixBlkReady, ready="); earlyPutInt(if gVirtioBlkReady: 1 else: 0); earlyPutString("\n")
-  if gVirtioBlkReady and not refused(): 1 else: 0
+  if gVirtioBlkReady and not refused(write = false): 1 else: 0
 
 proc nimixBlkRead(sector: uint64; buf: pointer): cint {.exportc, cdecl.} =
   when defined(virtioTrace):  # -d:virtioTrace: per-request trace
     earlyPutString("[TRACE diskio] nimixBlkRead sector="); earlyPutInt(int64(sector)); earlyPutString("\n")
-  let ok = not refused() and virtioBlkRead(sector, buf)
+  let ok = not refused(write = false) and virtioBlkRead(sector, buf)
   when defined(virtioTrace):  # -d:virtioTrace: per-request trace
     earlyPutString("[TRACE diskio] nimixBlkRead done, ok="); earlyPutInt(if ok: 1 else: 0); earlyPutString("\n")
   if ok: 0 else: -1
 
 proc nimixBlkWrite(sector: uint64; buf: pointer): cint {.exportc, cdecl.} =
-  if not refused() and virtioBlkWrite(sector, buf): 0 else: -1
+  if not refused(write = true) and virtioBlkWrite(sector, buf): 0 else: -1

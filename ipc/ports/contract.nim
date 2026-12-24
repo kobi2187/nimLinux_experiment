@@ -133,3 +133,5 @@ proc generateVectors*(): string =
   result.add "disk read 4294967298 16 7 512 = " & hexOf(m) & "\n"
   m = diskRequest(koWrite); putPayload(m, DiskIoWire(sector: 65535, count: 1, handle: 65537, offset: 0))
   result.add "disk write 65535 1 65537 0 = " & hexOf(m) & "\n"
+  m = diskRequest(koSettled)
+  result.add "disk settled = " & hexOf(m) & "\n"

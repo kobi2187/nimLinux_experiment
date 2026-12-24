@@ -38,6 +38,7 @@ import ../kernel/handles/khandles
 import ../kernel/buffers/kbuffers
 import ../kernel/space/kspace
 import ../kernel/process/launcher
+import ../kernel/disk/disk
 import ../kernel/process/usage
 import ../kernel/abi/nimix_abi_proc     # abiProcKillPid: the one way to kill a program
 import ../kernel/ports/kports
@@ -266,15 +267,9 @@ var gSpawnGrant*: Handle
   ## A handle of THIS (the spawner's) task to give the next spawned program as its bootstrap handle.
   ## runPieElf moves it into the child's table before the child can run (a spawn-time grant).
 
-proc fatReadFile(path: cstring; buf: ptr byte; cap: int): int {.nimcall.} =
-  if not fsMounted and not fsMount(): return -1
-  let (res, n) = fsReadInto(path, buf, cap)
-  if res != fOk: -1 else: n
-
 proc runPieElf(filename: cstring; dataBuf: ptr byte; nbytes: int; appArgs: cstring) =
   ## Start a PIE ELF as a ring-3 task (kernel/process/launcher). The shell is the one ambient
   ## authority: it holds the process right itself and grants a child only what `gSpawnGrant` names.
-  if imageReader == nil: imageReader = fatReadFile       # the launcher reads programs and manifests through the shell's file system
   let me = khMe()
   if gShellLauncher == NoHandle: gShellLauncher = khNewLauncher(me)
   var grants: array[SpawnGrantMax, Grant]
@@ -343,10 +338,7 @@ proc extractArg[N: static int](buf: openArray[char]; first, last, skip: int;
 
 proc loadFile(name: cstring): int =
   ## Read a disk file into diskFileBuf without printing. Bytes read, or -1.
-  if not fsMounted and not fsMount(): return -1
-  let (res, n) = fsReadInto(name, cast[ptr byte](addr diskFileBuf[0]),
-                            diskFileBuf.len)
-  if res != fOk: -1 else: n
+  diskReadProgram(name, cast[ptr byte](addr diskFileBuf[0]), diskFileBuf.len)
 
 proc launchLoaded(name: cstring; nbytes: int; args: cstring) =
   ## Start what diskFileBuf holds, chosen by magic — not by extension:
@@ -863,7 +855,8 @@ proc printBanner() =
 
 proc runShell*(physMgr: PhysicalMemManager) =
   klog(llInfo, "Entering shell")
-  imageReader = fatReadFile                       # programs and manifests are read through this file system
+  imageReader = diskReadProgram                   # programs and manifests, whoever holds the disk
+  imageSettled = diskSettled
   printBanner()
   var inputBuf: array[InputMax, char]
   var inputLen = 0

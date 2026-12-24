@@ -2,7 +2,7 @@
 ## The disk port (M3): raw sectors, for the one program that holds this port's handle (meant for the file server).
 ## Whoever holds it can read and change every file, so it is as strong as all file permissions together.
 ##
-## Requests (each answered): info, read, write. No events. The sectors themselves never travel in the message:
+## Requests (each answered): info, read, write, settled. No events. The sectors themselves never travel in the message:
 ## a request names a BUFFER the caller owns by its handle, like the display's present.
 ## There is no flush: the driver does not negotiate a write cache with the device, so an answered write was accepted
 ## by the device and nothing in this system still holds it.
@@ -18,6 +18,8 @@ type
     koInfo           ## reply: DiskInfoWire
     koRead           ## request: DiskIoWire; disk to buffer (the caller must be able to write the buffer)
     koWrite          ## request: DiskIoWire; buffer to disk (the caller must be able to read the buffer)
+    koSettled        ## no payload: the file system on the disk is whole again after the writes so far. Until the holder says
+                     ## so, the kernel starts no program from the disk (kernel/disk/disk.nim says why)
 
   DiskInfoWire* {.packed.} = object
     sectors*: uint64                ## how many the disk has

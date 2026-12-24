@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0
  * The raw disk for C programs, over the disk PORT (ipc/ports/disk_port.nim). A program has it only if its manifest
  * says `grant disk` and the system policy allows it, and only one program at a time. While it holds the disk, the
- * kernel's own file calls fail for everybody. Header-only; host-tested (tests/libnimix/test_disk.c).
+ * kernel's own file calls fail for everybody; it still reads programs and manifests, to start them (nimixDiskSettled). Header-only; host-tested (tests/libnimix/test_disk.c).
  *
  * Returns: 0 ok; -1 a bad request; -3 no disk; -4 this program does not hold the disk port; -5 the disk failed (some of
  * the sectors may have been done). */
@@ -42,4 +42,10 @@ static inline int nimixDiskWrite(uint64_t sector, unsigned count, unsigned buffe
     NimixDiskIoWire w = { sector, count, buffer, offset };
     unsigned char r[NIMIX_PORT_MSG];
     return nimix_disk_call(NIMIX_DiskOp_koWrite, &w, sizeof w, r);
+}
+/* The file system on the disk is whole again. Say it after every complete change: from the first write until this call
+ * the kernel starts no program, because it could read a half-changed folder. */
+static inline int nimixDiskSettled(void) {
+    unsigned char r[NIMIX_PORT_MSG];
+    return nimix_disk_call(NIMIX_DiskOp_koSettled, 0, 0, r);
 }

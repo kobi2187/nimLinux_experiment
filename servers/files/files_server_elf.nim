@@ -75,6 +75,8 @@ proc serve(q: var Request; buffer: uint32): Reply =
     result.status = fatMakeFolder(path)
   of foRemove:
     result.status = if found != fsOk: found else: fatRemove(path)
+  # FatFs has written everything back when a call returns. After a disk error we cannot say that the disk is whole.
+  if need == needChange and result.status != fsDiskError: filesDiskSettled()
 
 proc readSession(h: uint32): bool =
   ## Serve what is waiting on one session; false when the session is over.

@@ -35,6 +35,8 @@ proc f_readdir(d: ptr FatDir; i: ptr FatInfo): cint {.importc, header: "ff.h".}
 proc f_closedir(d: ptr FatDir): cint {.importc, header: "ff.h".}
 proc f_mkdir(path: cstring): cint {.importc, header: "ff.h".}
 proc f_unlink(path: cstring): cint {.importc, header: "ff.h".}
+proc filesDiskSettled*() {.importc, cdecl.}
+  ## diskio_port.c: the disk is whole again after a change (the kernel may start programs from it)
 
 const
   FaRead = 0x01'u8

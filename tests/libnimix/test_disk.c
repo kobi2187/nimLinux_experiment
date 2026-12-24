@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
         if (!strcmp(kind, "info")) CHECK(nimixDiskInfo(&info) == 0);
         else if (!strcmp(kind, "read")) CHECK(nimixDiskRead(s, n, h, o) == 0);
         else if (!strcmp(kind, "write")) CHECK(nimixDiskWrite(s, n, h, o) == 0);
+        else if (!strcmp(kind, "settled")) CHECK(nimixDiskSettled() == 0);
         else CHECK(!"known request");
         CHECK(sscanf(strstr(line, "= "), "= %599s", want) == 1);
         for (int i = 0; i < last_len; i++) sprintf(have + 2 * i, "%02x", last_req[i]);
@@ -49,7 +50,7 @@ int main(int argc, char **argv) {
         seen++;
     }
     fclose(f);
-    CHECK(seen == 3);
+    CHECK(seen == 4);
     CHECK(info.sectors == 0x100000002ull && info.sectorBytes == 512 && info.maxSectors == 16);
     reply_status = NIMIX_PortStatus_psBadArg;   CHECK(nimixDiskRead(0, 1, 7, 0) == -1);
     reply_status = NIMIX_PortStatus_psTooBig;   CHECK(nimixDiskWrite(0, 99, 7, 0) == -1);

@@ -78,6 +78,7 @@ enum {  /* DiskOp */
     NIMIX_DiskOp_koInfo = 0,
     NIMIX_DiskOp_koRead = 1,
     NIMIX_DiskOp_koWrite = 2,
+    NIMIX_DiskOp_koSettled = 3,
 };
 
 typedef struct __attribute__((packed)) {

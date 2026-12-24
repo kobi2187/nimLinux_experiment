@@ -60,4 +60,6 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buf) {
     }
 }
 
+void filesDiskSettled(void) { nimixDiskSettled(); }
+
 DWORD get_fattime(void) { return ((DWORD)(2026 - 1980) << 25) | (1 << 21) | (1 << 16); }   /* no clock wired in yet */

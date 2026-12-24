@@ -142,6 +142,12 @@ proc fsReadInto*(path: cstring, buf: ptr byte, bufLen: int): tuple[res: FileResu
 
   (fOk, int(bytesRead))
 
+proc fsReadWhole*(path: cstring; buf: ptr byte; cap: int): int {.nimcall.} =
+  ## Mount if needed and read a whole file: bytes read, or -1.
+  if not fsMounted and not fsMount(): return -1
+  let (res, n) = fsReadInto(path, buf, cap)
+  if res != fOk: -1 else: n
+
 # ── Directory listing ─────────────────────────────────────────────────────────
 
 proc appendStr(buf: ptr UncheckedArray[char]; pos, cap: int; s: cstring): int =

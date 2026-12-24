@@ -3,7 +3,8 @@
  * It reads and writes sectors, tries requests that must be refused, checks that the kernel's own file calls are refused
  * meanwhile, and renames NOTES.TXT to MOVED.TXT by editing the raw directory: after it exits the kernel must see that.
  * `disktest wipe` only clears the boot sector, and makes no file call (a refused file call would by itself make
- * the kernel read the disk again): afterwards the kernel must find no file system. FOR A THROW-AWAY DISK. */
+ * the kernel read the disk again): afterwards the kernel must find no file system. FOR A THROW-AWAY DISK.
+ * `disktest hold` writes a sector (unchanged), says only 5 s later that the change is complete, and holds the disk 5 s more. */
 #include <stdio.h>
 #include <string.h>
 #include "nimix_abi.h"
@@ -25,6 +26,17 @@ int main(void) {
         memset(b, 0, 512);
         CHECK(nimixDiskWrite(0, 1, h, 0) == 0);
         printf(bad ? "disktest: FAILED\n" : "disktest: wiped\n");
+        return bad != 0;
+    }
+
+    if (!strncmp(arg, "hold", 4)) {
+        CHECK(nimixDiskRead(last, 1, h, 0) == 0 && nimixDiskWrite(last, 1, h, 0) == 0);
+        printf("disktest: in the middle of a change\n");
+        nimixSleep(500);
+        CHECK(nimixDiskSettled() == 0);
+        printf("disktest: settled\n");
+        nimixSleep(500);
+        printf(bad ? "disktest: FAILED\n" : "disktest: held\n");
         return bad != 0;
     }
 

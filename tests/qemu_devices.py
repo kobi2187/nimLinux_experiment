@@ -1054,6 +1054,20 @@ def test_disk_port(tmp, iso, bios) -> list:
             return g.text(mark)
         out = step("diskthief", "diskthief: refused")
         assert "launcher: diskthief.elf grants: none" in out, "it was granted something: " + out[-600:]
+        # while a program holds the disk, the kernel starts others from it, but not in the middle of a change
+        mark = len(g.out)
+        g.type("disktest hold")
+        assert g.wait("disktest: in the middle", 20, mark), "hold: " + g.text(mark)[-600:]
+        g.type("diskthief")
+        assert g.wait("the program is not started", 20, mark), "started in the middle of a change: " + g.text(mark)[-600:]
+        assert g.wait("disktest: settled", 20, mark), "hold: " + g.text(mark)[-600:]
+        assert "diskthief: refused" not in g.text(mark), "started in the middle of a change: " + g.text(mark)[-600:]
+        mark2 = len(g.out)
+        g.type("diskthief")
+        assert g.wait("diskthief: refused", 20, mark2), "not started after the change: " + g.text(mark2)[-600:]
+        assert "disktest: held" not in g.text(mark2), "too late to prove anything: the disk was free again"
+        assert g.wait("disktest: held", 20, mark2), "hold: " + g.text(mark)[-600:]
+        g.wait("app exit code", 10, mark2)
         assert "notes.txt" in step("ls", "app exit code").lower(), "no notes.txt to begin with"
         out = step("disktest", "disktest: ok")
         assert "launcher: disktest.elf grants: disk" in out, "grants: " + out[-600:]
@@ -1106,8 +1120,13 @@ def test_files(tmp, iso, bios) -> list:
     try:
         mark = len(g.out)
         g.type("filetest")
+        # while the server holds the disk and the client is copying, programs start all the same, from the shell and from a
+        # program, with their manifests
+        assert g.wait("files_server: ready", 60, mark), "the file server did not start: " + g.text(mark)[-900:]
+        g.type("spawntest parent")
         done = g.wait("filesclient: all as expected", 90, mark) or g.wait("filesclient: FAILED", 1, mark)
         g.wait("filesrogue: done", 30, mark)
+        g.wait("spawntest: child ok", 30, mark)
         out = g.text(mark)
         fails = [l for l in out.splitlines() if ": FAIL" in l]
         assert done and not fails, "\n".join(fails) + "\n" + out[-900:]
@@ -1116,6 +1135,8 @@ def test_files(tmp, iso, bios) -> list:
         assert f"big.bin {len(big)} bytes, sum {fnv:08x}" in out, f"wanted sum {fnv:08x}: " + out[-900:]
         assert "list Fnotes.txt Fbig.bin Dout" in out or "Dout Fnotes.txt Fbig.bin" in out, "the list: " + out[-900:]
         assert "filesrogue: done" in out, "the hostile client did not finish: " + out[-900:]
+        assert "spawntest: parent ok" in out and "spawntest: child ok" in out, "starting programs beside the server: " + out[-900:]
+        assert "launcher: spawntest.elf grants: spawn" in out, "its manifest was not read: " + out[-900:]
         mark = len(g.out)
         g.type("filetest stop")
         assert g.wait("filetest-kernel: ok", 60, mark), "after the server died: " + g.text(mark)[-900:]

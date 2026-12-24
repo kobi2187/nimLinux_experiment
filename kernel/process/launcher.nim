@@ -54,10 +54,11 @@ static: doAssert sizeof(SpawnReq) == SpawnReqBytes
 
 type FileReader* = proc(path: cstring; buf: ptr byte; cap: int): int {.nimcall.}
   ## Read a whole file into buf: the byte count, or -1. Installed by whoever owns the file system, so
-  ## the launcher does not depend on a particular one (today FAT; later the file server).
+  ## the launcher does not depend on a particular one (kernel/disk/disk.nim).
 
 var
   imageReader*: FileReader                 ## nil until a file system is installed: nothing can be loaded
+  imageSettled*: proc(): bool {.nimcall.}  ## waits until files can be read; false = not now
   gImage: array[ImageMax, byte]       ## the file being started by a syscall (the shell has its own)
   gImageBusy: bool
   gLastSlot*: int = -1                ## the task slot and region slot of the last program started
@@ -233,6 +234,8 @@ proc abiSpawn*(launcher: uint32; path: cstring; args: cstring; req: pointer): in
   if q.n > uint32(SpawnGrantMax): return -1
   var grants: array[SpawnGrantMax, Grant]
   for i in 0 ..< int(q.n): grants[i] = Grant(h: Handle(q.handle[i]), rights: Rights(q.rights[i]))
+  # wait BEFORE gImageBusy is set: a program killed while it waits must not leave it set
+  if imageSettled != nil and not imageSettled(): return ErrBusy
   if gImageBusy: return ErrBusy
   gImageBusy = true
   defer: gImageBusy = false
