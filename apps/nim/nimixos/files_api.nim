@@ -4,7 +4,6 @@
 import dispatch_api
 import ../../../servers/files/file_wire
 import ../../../servers/dispatch/dispatch_reg
-from ../../../servers/dispatch/dispatch_wire import Status
 export file_wire
 
 type
@@ -13,9 +12,6 @@ type
     corr: uint32
 
 const
-  SendMove* = 1'u32
-  SendLend* = 2'u32
-  SendShare* = 3'u32
   WaitTicks = 3000'u32     ## 30 s: a server that is alive answers long before
 
 proc closeFiles*(f: var Files) =
@@ -26,19 +22,10 @@ proc openFiles*(f: var Files): FileStatus =
   ## A session with the file server. The caller must not have other dispatcher requests waiting for an answer.
   f.closeFiles()
   inc f.corr
-  if dispatch_api.open(NimixBootstrap, f.corr, uint32(ord(skFiles)), 2) != 0: return fsUnavailable
-  var it = WaitItem(h: NimixBootstrap)
-  while nimixWait(addr it, 1, WaitTicks) > 0:
-    var m: Msg
-    if not readMsg(NimixBootstrap, m): return fsUnavailable
-    if m.kind != mkOpened or m.corr != f.corr:
-      if m.handle != 0: discard nimixHandleClose(m.handle)     # late answer to an earlier try
-      continue
-    f.h = m.handle
-    return if m.status == uint32(ord(stOk)) and m.handle != 0: fsOk
-           elif m.status == uint32(ord(stDenied)): fsDenied        # not allowed to use files, or not any more
-           else: fsUnavailable
-  fsUnavailable
+  case openSession(skFiles, f.corr, f.h)
+  of soOpen: fsOk
+  of soDenied: fsDenied
+  of soUnavailable: fsUnavailable
 
 proc request*(f: var Files; op: FileOp; path: openArray[char]; buffer: uint32 = 0; at = 0'u32; len = 0'u32;
               how = SendLend): Reply =

@@ -8,3 +8,5 @@ allow serve-files
 allow serve-net
 allow disk
 allow sound
+allow audio
+allow serve-audio

@@ -246,11 +246,12 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
         line.add " (" & nameOf(g) & ": held by another program)"
     of gnDispatcher:
       # a client of the dispatcher: it may open exactly the services its manifest asked for and the
-      # policy allowed (`files`, `net`), at the default urgency ceiling (nothing is more urgent than normal
+      # policy allowed (`files`, `net`, `audio`), at the default urgency ceiling (nothing is more urgent than normal
       # until a manifest can ask for more).
       var allowed: set[ServiceKind]
       if gnFiles in eff: allowed.incl skFiles
       if gnNet in eff: allowed.incl skNet
+      if gnAudio in eff: allowed.incl skAudio
       var msg: array[RegMsgMax, byte]
       let ml = encodeRegClient(msg, allowed, 2, gNextWho)
       if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result):
@@ -259,8 +260,11 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
         if skFiles in allowed: faProgramStarts(spawner, gIntroducedAs, program)
         line.add " " & nameOf(g)
       else: line.add " (dispatcher: not running)"
-    of gnServeFiles, gnServeNet:
-      let svc = if g == gnServeFiles: skFiles else: skNet
+    of gnServeFiles, gnServeNet, gnServeAudio:
+      let svc = case g
+                of gnServeFiles: skFiles
+                of gnServeNet: skNet
+                else: skAudio                  # only gnServeAudio is left: the branch above names the three
       var rules = NoHandle                     # the file server gets a second channel, right after the dispatcher's
       if g == gnServeFiles:
         rules = faServerStarts(spawner)
@@ -279,7 +283,7 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
         if rules != NoHandle:
           discard chClose(gHs, gCh, spawner, rules)      # nobody gets it
           faHangUp(spawner)
-    of gnFiles, gnNet:
+    of gnFiles, gnNet, gnAudio:
       line.add " (" & nameOf(g) & " is reached through the dispatcher)"
   if result == 0 and line[^1] == ':': line.add " none"
   klog(llInfo, line)

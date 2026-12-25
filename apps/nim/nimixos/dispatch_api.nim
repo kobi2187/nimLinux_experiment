@@ -3,6 +3,7 @@
 ## message list). Used by programs started with the `dispatcher` or `serve-*` grants: their bootstrap
 ## handle (NimixBootstrap) is the channel to the dispatcher. No names, no pid in any message.
 import ../../../servers/dispatch/dispatch_wire
+from ../../../servers/dispatch/dispatch_reg import ServiceKind
 export Msg, MsgKind
 
 type
@@ -28,6 +29,10 @@ proc nimixWait*(items: ptr WaitItem; n: cint; ticks: uint32): cint {.importc, cd
 
 const
   NimixBootstrap* = 0x10001'u32
+  SendMove* = 1'u32          ## how a buffer travels with a message (writeWith)
+  SendLend* = 2'u32
+  SendShare* = 3'u32
+  OpenTicks = 3000'u32       ## 30 s: a dispatcher that is alive answers long before
 
 proc write(h: uint32; buf: openArray[byte]): int =
   int(nimixChanWrite(h, unsafeAddr buf[0], buf.len.cint, nil))
@@ -83,3 +88,25 @@ proc readMsg*(h: uint32; m: var Msg): bool =
     if i == 0 and m.kind in {mkOpened, mkSessionOpen}: m.handle = info.got[0]
     else: discard nimixHandleClose(info.got[i])
   true
+
+type SessionOpened* = enum
+  soOpen
+  soDenied             ## this program may not use the service, or not any more
+  soUnavailable        ## no such server, it is full, or the dispatcher is gone
+
+proc openSession*(service: ServiceKind; corr: uint32; h: var uint32): SessionOpened =
+  ## Ask the dispatcher for a session and wait for it. The caller must not have other dispatcher requests waiting.
+  h = 0
+  if open(NimixBootstrap, corr, uint32(ord(service)), 2) != 0: return soUnavailable
+  var it = WaitItem(h: NimixBootstrap)
+  while nimixWait(addr it, 1, OpenTicks) > 0:
+    var m: Msg
+    if not readMsg(NimixBootstrap, m): return soUnavailable
+    if m.kind != mkOpened or m.corr != corr:
+      if m.handle != 0: discard nimixHandleClose(m.handle)     # late answer to an earlier try
+      continue
+    h = m.handle
+    return if m.status == uint32(ord(stOk)) and m.handle != 0: soOpen
+           elif m.status == uint32(ord(stDenied)): soDenied
+           else: soUnavailable
+  soUnavailable

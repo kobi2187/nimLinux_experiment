@@ -35,7 +35,7 @@ jobs:
 
       - name: Install Nim 2.2.4
         run: |
-          curl -sSL https://nim-lang.org/download/nim-2.2.4-linux_x64.tar.xz | tar xJ -C "$HOME"
+          curl -fsSL --retry 5 --retry-all-errors https://nim-lang.org/download/nim-2.2.4-linux_x64.tar.xz | tar xJ -C "$HOME"
           echo "$HOME/nim-2.2.4/bin" >> "$GITHUB_PATH"
 
       # cps is not in the nimble package index: install it from its repository.

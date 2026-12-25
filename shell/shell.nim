@@ -38,7 +38,7 @@ import ../kernel/buffers/kbuffers
 import ../kernel/space/kspace
 import ../kernel/process/launcher
 import ../kernel/process/file_access
-from ../servers/dispatch/dispatch_reg import skFiles
+from ../servers/dispatch/dispatch_reg import skFiles, skAudio
 import ../kernel/disk/disk
 import ../kernel/process/usage
 import ../kernel/abi/nimix_abi_proc     # procKillPid: the one way to kill a program
@@ -72,6 +72,7 @@ type
     scChantest      ## chantest — handles and channels between this shell and a ring-3 program
     scIsotest       ## isotest — is one app's memory out of another running app's reach?
     scFiletest      ## filetest / filetest stop — the file server, a client and a hostile client
+    scAudiotest     ## audiotest — the audio server, two programs playing at once, a hostile one and one without the grant
     scLeaktest      ## leaktest — programs that exit, crash or are killed leave nothing behind
     scDispatchtest  ## dispatchtest — the dispatcher, a file service, a hostile server and a client that cheats
     scKeytest       ## keytest — only the program given the input port sees keys; a keylogger gets nothing
@@ -122,6 +123,7 @@ proc parseCommand*(buf: openArray[char], len: int): ShellCommand =
   if bufEq(buf, first, last, "keytest"): return scKeytest
   if bufEq(buf, first, last, "dispatchtest"): return scDispatchtest
   if bufEq(buf, first, last, "leaktest"): return scLeaktest
+  if bufEq(buf, first, last, "audiotest"): return scAudiotest
   if bufEq(buf, first, last, "filetest") or bufEq(buf, first, last, "filetest stop") or
      bufEq(buf, first, last, "filetest revoke"): return scFiletest
   # "run <file>", "exec <file>", "kill <pid>" — prefix match
@@ -806,6 +808,48 @@ proc cmdFiletest(step: FiletestStep) =
   gFiletest.reg = NoHandle
   if bad == 0: kprint("filetest-kernel: ok\n")
 
+proc cmdAudiotest() =
+  ## V10: the dispatcher, the audio server, and programs that play, attack, may not play, and lose the right to play. Then
+  ## the dispatcher ends, the server must follow, and the speaker must be back. Prints "audiotest-kernel: ..." for tests/qemu_devices.py.
+  var bad = 0
+  proc fail(what: string) =
+    inc bad
+    kprint("audiotest-kernel: FAIL "); kprint(what); kprint("\n")
+  let me = khMe()
+  proc pause(ticks: uint64) =
+    let until = pitTicks() + ticks
+    while pitTicks() < until: waitForTick()
+  var regKept, regGiven: Handle
+  if chCreate(gHs, gCh, me, rtChannelDefault, rtChannelDefault, 0, 0, regKept, regGiven) != crOk:
+    fail("no channel for the registration"); return
+  khDispatcherRegistry(regKept)
+  gSpawnGrant = regGiven                                  # the dispatcher's bootstrap handle
+  let disp = launchProgram("dispatch_server.elf", "")
+  if disp.slot < 0: fail("the dispatcher did not start"); return
+  let srv = launchProgram("audio_server.elf", "")
+  if srv.slot < 0: fail("the audio server did not start")
+  let low = launchProgram("audioclient.elf", "low")
+  let high = launchProgram("audioclient.elf", "high")
+  let rogue = launchProgram("audioclient.elf", "rogue")
+  let thief = launchProgram("audiothief.elf", "denied")
+  for p in [low, high, rogue, thief]:
+    if p.slot < 0: fail("a program did not start")
+    elif not waitTaskGone(p.slot, p.pid, 6000): fail("a program did not finish")
+  let loses = launchProgram("audioclient.elf", "loses")
+  if loses.slot < 0: fail("a program did not start")
+  else:
+    pause(100)                                            # let it play for a second
+    if not khRevoke(me, loses.pid, skAudio): fail("the dispatcher was not told")
+    if not waitTaskGone(loses.slot, loses.pid, 1500): fail("the program that loses its access did not finish")
+  pause(50)                                               # the speaker falls silent
+  if procKillPid(disp.pid) != 0: fail("the dispatcher was already gone")
+  if srv.slot >= 0 and not waitTaskGone(srv.slot, srv.pid, 500): fail("the audio server did not stop")
+  kportConsoleEnsure(me)
+  if not kportConsoleHolds(pkSound, me): fail("the speaker did not come back")
+  khDispatcherRegistry(NoHandle)
+  if chClose(gHs, gCh, me, regKept) != crOk: fail("the registration channel was already closed")
+  if bad == 0: kprint("audiotest-kernel: ok\n")
+
 proc cmdLeaktest() =
   ## Start `leaker` over and over; it takes one of everything, then exits, crashes or waits to be killed. After
   ## each one every shared table must be back where it was, and the dead program's slot must hold no handle
@@ -867,6 +911,7 @@ proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
   of scKeytest: cmdKeytest()
   of scDispatchtest: cmdDispatchtest()
   of scLeaktest: cmdLeaktest()
+  of scAudiotest: cmdAudiotest()
   of scFiletest: cmdFiletest(if bufEq(buf, first, last, "filetest stop"): ftStop
                              elif bufEq(buf, first, last, "filetest revoke"): ftRevoke
                              else: ftStart)

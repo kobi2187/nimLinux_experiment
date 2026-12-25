@@ -118,10 +118,10 @@ NIM_APP = $(NIM) c --skipParentCfg --skipUserCfg \
           --path:$(CURDIR)/apps/nim \
           --nimblePath:$(HOME)/.nimble/pkgs2
 
-NIM_TOOLS = ps stats ls cat top fault buftest clocktest dispclient dispserver disprogue filesclient
+NIM_TOOLS = ps stats ls cat top fault buftest clocktest dispclient dispserver disprogue filesclient audioclient
 
 nim-apps: $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) \
-          build/apps/dispatch_server.elf build/apps/files_server.elf \
+          build/apps/dispatch_server.elf build/apps/files_server.elf build/apps/audio_server.elf \
           build/apps/user_tests.elf
 	@sh tests/check_heap_alignment.sh $^
 
@@ -223,6 +223,11 @@ build/apps/dispatch_server.elf: servers/dispatch/dispatch_server_elf.nim servers
 build/apps/files_server.elf: servers/files/files_server_elf.nim build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
 	$(NIM_APP) --path:$(CURDIR)/servers/files --path:$(CURDIR)/apps/nim -o:$@ $<
+
+# The audio server: mixes what programs play, behind the dispatcher, into the sound port.
+build/apps/audio_server.elf: servers/audio/audio_server_elf.nim build/nimix_abi_stub.o FORCE
+	@mkdir -p build/apps
+	$(NIM_APP) --path:$(CURDIR)/servers/audio --path:$(CURDIR)/apps/nim -o:$@ $<
 
 apps: apps/ping/ping_embedded.nim
 
@@ -351,7 +356,8 @@ $(DISK):
 # Regular apps (.wasm) + system tools and servers (.elf) + sample data.
 disk-add-apps: apps/ping/ping.wasm nim-apps c-apps wasm-apps
 	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) apps/ping/ping.wasm $(WASM_APPS) ::
-	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) build/apps/dispatch_server.elf build/apps/files_server.elf build/apps/user_tests.elf build/apps/nimrl.elf $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))) ::
+	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) build/apps/dispatch_server.elf build/apps/files_server.elf build/apps/audio_server.elf build/apps/user_tests.elf build/apps/nimrl.elf $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))) ::
+	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) build/apps/audioclient.elf ::audiothief.elf
 	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) apps/data/notes.txt apps/manifests/*.mf apps/manifests/system.pol ::
 
 # Add a single file: make disk-add FILE=myapp.wasm
@@ -410,7 +416,7 @@ HOST_TESTS = \
   tests/test_dispatch2.nim \
   tests/test_flatbuffers.nim \
   tests/test_mailbox.nim \
-  tests/test_audio_logic.nim \
+  tests/test_audio.nim \
   tests/test_virtio.nim \
   tests/test_bit_intrinsics.nim \
   tests/test_user_window.nim \

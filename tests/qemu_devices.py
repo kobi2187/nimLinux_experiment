@@ -1193,6 +1193,53 @@ def test_sound_port(tmp, iso, bios) -> list:
         return [("sound-port", False, str(e))]
 
 
+def check_mix(wav):
+    """audioclient's two square waves. Every sample tells who was playing: low is +-6000 (sign changes every 50 frames),
+    high +-2000 (every 22). Nothing may be lost, repeated or changed, whatever gaps a slow machine puts between blocks."""
+    data = open(wav, "rb").read()
+    i = data.index(b"data") + 8
+    s = struct.unpack(f"<{(len(data) - i) // 2}h", data[i:i + (len(data) - i) // 4 * 4])
+    assert s[0::2] == s[1::2], "the two channels differ"
+    left = s[0::2]
+    strange = sorted(set(left) - {0, 2000, -2000, 4000, -4000, 6000, -6000, 8000, -8000})
+    assert not strange, f"samples nobody played: {strange[:10]}"
+    low = [1 if v > 0 else -1 for v in left if abs(v) >= 4000]
+    high = [1 if (abs(v) == 8000) == (v > 0) else -1 for v in left if abs(v) in (4000, 8000)]
+    high_all = [(1 if v > 0 else -1) if abs(v) == 2000 else 1 if (abs(v) == 8000) == (v > 0) else -1
+                for v in left if abs(v) in (2000, 4000, 8000)]
+    for name, got, frames, half in (("low", low, 132300, 50), ("high", high_all, 66000, 22)):
+        want = [1 if (k // half) % 2 == 0 else -1 for k in range(frames)]
+        assert len(got) == frames, f"{name}: {len(got)} frames of {frames}"
+        assert got == want, f"{name}: wrong from frame {next(k for k in range(frames) if got[k] != want[k])} on"
+    assert len(high) > 20000, f"only {len(high)} frames were played together"
+    return f"{len(low)} and {len(high_all)} frames, {len(high)} of them together, none lost"
+
+
+def test_audio(tmp, iso, bios) -> list:
+    """V10: two programs play at the same time through the audio server while a third attacks it. A program without the
+    grant gets no session, and one that loses the right is silent at once. The recording must hold every sample of both."""
+    wav = os.path.join(tmp, "mix.wav")
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk", "snd"), wav=wav)
+    try:
+        mark = len(g.out)
+        g.type("audiotest")
+        done = g.wait("audiotest-kernel: ok", 150, mark)
+        out = g.text(mark)
+        fails = [l for l in out.splitlines() if "FAIL" in l]
+        assert done and not fails, "\n".join(fails[:12]) or "audiotest did not finish: " + out[-900:]
+        assert out.count("audioclient: done") == 5, "a program did not say that it was done: " + out[-900:]
+        assert "audio_server.elf grants: serve-audio sound" in out, "grants: " + out[-900:]
+        assert "NimixOS" in g.run("version"), "shell dead after audiotest"
+    except Exception as e:                     # noqa: BLE001
+        return [("audio-server", False, str(e))]
+    finally:
+        g.close()
+    try:
+        return [("audio-server", True, "two programs at once: " + check_mix(wav))]
+    except Exception as e:                     # noqa: BLE001
+        return [("audio-server", False, str(e))]
+
+
 def test_disk_port(tmp, iso, bios) -> list:
     """M3: the raw disk belongs to the one program that was given it. disktest (manifest: grant disk) reads and writes
     sectors, is refused everything outside the disk or its buffers, sees the kernel's file calls refused meanwhile, and
@@ -1441,6 +1488,7 @@ def main():
             results += test_keyboard_isolation(tmp, a.iso, a.bios)
             results += test_display_isolation(tmp, a.iso, a.bios)
             results += test_sound_port(tmp, a.iso, a.bios)
+            results += test_audio(tmp, a.iso, a.bios)
             results += test_disk_port(tmp, a.iso, a.bios)
             results += test_files(tmp, a.iso, a.bios)
             results += test_stack_guard(tmp, a.iso, a.bios)
