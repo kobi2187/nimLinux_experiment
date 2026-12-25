@@ -12,7 +12,7 @@ The June version is `docs/archive/ROADMAP.2026-06-23.md`; its milestones no long
 | 2 | Three kernels from one codebase | strong | the 44-test device suite passes on monolithic, microkernel and SASOS (2026-12-24) |
 | 3 | Dispatcher as the hub | partial | the new file server is its first real service (task 6); so far only a test program uses it |
 | 4 | CPS coroutines for servers | weak | no server uses them since the Stage 2 dispatcher became a plain state machine |
-| 5 | Raylib graphics and audio | half | direct drawing works; no windows, no audio server |
+| 5 | Raylib graphics and audio | half | direct drawing works; no windows; an audio server exists (2026-12-25), raylib does not use it yet |
 | 6 | Capabilities as the only access control | weak for files | keyboard and screen are closed; ordinary files are open to every program |
 
 **Two defects found while writing this, both fixed 2026-12-24 (tasks 1 and 2):** a program with no grants could rewrite its own

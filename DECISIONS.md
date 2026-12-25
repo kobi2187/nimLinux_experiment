@@ -3083,3 +3083,19 @@ the recording is the whole tone although the program scribbles over its buffer a
 the clean-up, the test fails. Two kernels with a device made deaf on purpose, at boot and later: sound goes off, the rest runs on.
 **Also retired:** system call 21 (`grantRegion`), whose tokens nothing accepted. `capGrantRegion` in `kernel/cap/capability.nim` now has only tests as callers.
 **Removed:** `tests/test_shell.nim`, which no target built and which did not link. The shell's command parsing is tested in QEMU only.
+
+## 2026-12-25 — The audio server (V10, first part)
+
+**What:** `servers/audio`, a ring-3 program that holds the sound port and plays for all others at once. A program needs `grant audio`, opens a session
+through the dispatcher, and sends buffers of samples (44100 Hz, two channels, 16 bit; nothing else). It can set its volume, drop what is waiting, and ask how much is.
+**Samples are copied into the server, not kept in the program's buffer.** The plan said "session ring" (shared memory), and holding lent buffers would
+save a copy. But a program can have only 32 buffers, so one greedy client could use up the server's. The copy is 176 KB per second and program.
+**The server never waits for a program.** `play` takes what fits and says how much that was; the program sends the rest later.
+**Delay:** four blocks (93 ms) wait at the speaker, against gaps when the server is late. A game will want less; that needs the open question "who may
+ask for urgent service". Everybody plays at normal urgency now.
+**Built, not adopted:** miniaudio can mix too, but it brings its own threads and device layer; adding samples is 20 lines. It is still the plan for raylib, as a client.
+**Limits:** 16 sessions for all, 4 per program, so four programs can take them all. A program that ends takes its waiting sound with it.
+**Checked:** in the recording of two programs playing together, beside an attacker, every sample is right and none is missing. Taking the right away ends the
+session; without the grant there is none. Ten of eleven planted bugs are caught. Not caught: leaving out the closing block of silence.
+**Removed:** `servers/media/audio_logic.nim` and its test: written in June for a design with regions and pids, used by nothing.
+**Memory:** 512 KB in the server's own region, nothing in the kernel.

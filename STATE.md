@@ -1,6 +1,6 @@
 # STATE.md — Current Status
 
-Last updated: 2026-12-25, ROADMAP 8 to 12 done, then the channel limit and the sound port. Earlier states of this file are in git
+Last updated: 2026-12-25, ROADMAP 8 to 12 done, then the channel limit, the sound port and the audio server. Earlier states of this file are in git
 history; this file holds the CURRENT state only.
 
 ## Repository facts (so no session rediscovers them)
@@ -47,7 +47,7 @@ history; this file holds the CURRENT state only.
 | 2 | three interchangeable kernel models | **strong** (2026-11-15) | the 16-test harness AND the 39-test device suite (isolation, handles, spawn, buffers, display, input) pass on monolithic, microkernel and SASOS |
 | 3 | dispatcher as the QoS/concurrency hub | **partial** (2026-12-01) | Stage 2 (K2) runs in ring 3 over handles and is attacked in QEMU (hostile server, cheating client); the new file server (`servers/files`) is its first real service, used by a test program only; C client header done; a service can be taken away from a running program (13) |
 | 4 | CPS coroutines for servers | **weak** | the actor primitive is tested but no server uses it since the Stage 2 dispatcher is a plain state machine; decide whether this goal still stands |
-| 5 | raylib graphics + audio | strong for direct rendering | pixel-exact on NimixOS; of the render server (V6) two parts exist: its command executor runs as a program (`nimrl`), and the window compositor is a tested library; no server yet; audio server not started |
+| 5 | raylib graphics + audio | strong for direct rendering | pixel-exact on NimixOS; of the render server (V6) two parts exist: its command executor runs as a program (`nimrl`), and the window compositor is a tested library; no server yet; the audio server plays several programs at once, but raylib does not use it yet |
 | 6 | capabilities as the only access control | **strong for input and display, weak for files** (2026-12-24) | programs, manifests and `system.pol` can no longer be written from ring 3 (stopgap, `self-grant` test), but every other file is open to every program; handles, rights, spawn, per-task spaces tested; keyboard/mouse (keylogger test) and the screen (overlay test) and the speaker (`sound-port` test) are capability-only; no program can send to a server by name or kill another one (2026-12-25). Still ambient: the remaining event topics, the file system calls; the shell holds every right |
 
 **2. Leaves I do on my own**: ROADMAP section 5, every row marked "yes", in the order given there.
@@ -66,14 +66,15 @@ history; this file holds the CURRENT state only.
 | c | **The shell as an ordinary program**: `shell.elf` started by the launcher with only the rights its manifest grants; the kernel keeps a serial console | R5/R6 console server + userspace shell (needs b's patterns) | K3, K1 |
 | d | **Two windows on screen**, overlapping, each drawn by a different app, composed by a render server; a hostile client is refused | V6 slices (needs K1, K2, K3, M1, M2) | the 12 open V6 decisions, K1, K2, K3 |
 | e | **A WASM app (the RUI counter) running in a userspace host** with no WASM code in the kernel | V8 (needs K2) | V8 boundary |
-| f | **Sound through an audio server** (440 Hz tone via a session) | V10 (needs K3) | K3 |
+| f | ~~**Sound through an audio server**~~ **DONE 2026-12-25**: `audiotest` plays two programs at once | — | — |
 
 ## Next in order
-ROADMAP section 5: 1 to 6 and 8 to 13 are done; 14: the store library is done and each program has its own folders at the file server; the prompt and saving to disk wait for answers; then 7. Meanwhile: known bugs in BACKLOG, and the audio server (V10), which can now hold the sound port.
+ROADMAP section 5: 1 to 6 and 8 to 13 are done; 14: the store library is done and each program has its own folders at the file server; the prompt and saving to disk wait for answers; then 7. Meanwhile: known bugs in BACKLOG, and sound for raylib through the audio server (rest of V10).
 
 ## Process log (AGENTS.md experiment; see AGENTS.md, last section)
 | session | rediscovered facts | pushes without gate | test-fault reds | human repeats | ORIENT lines | runtime-only bugs a static check could catch |
 |---------|-------------------|---------------------|-----------------|---------------|--------------|------|
+| 2026-12-25 (audio server) | 0 | 0 | 1 | 0 | not counted | 0 |
 | 2026-12-25 (channel limit, sound port) | 0 | 0 | 1 | 0 | not counted | 0 |
 | 2026-12-25 (ROADMAP 11, 12) | 0 | 0 | 2 | 0 | not counted | 1 (a number overflow in the new compositor, found by reading; the type check stopped it loudly) |
 | 2026-12-25 (ROADMAP 10) | 0 | 0 | 1 | 0 | not counted | 0 |

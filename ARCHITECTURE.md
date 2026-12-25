@@ -164,7 +164,7 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | input_server | — | PLANNED | IRQ1 PS2 → key events → event_server |
 | log_server | — | PLANNED | ring buffer, queryable |
 | roster_server | — | PLANNED | tracks running apps (name, pid, cap) |
-| audio_server | logic: `servers/media/audio_logic.nim` (host-tested) | PLANNED (V10) | the logic waits for a server around it, behind the dispatcher; virtio-sound + miniaudio CUSTOM backend |
+| Audio server | `servers/audio/`, client `apps/nim/nimixos/audio_api.nim` | BUILT (not started at boot) | ring 3, grants `serve-audio` + `sound`; mixes up to 16 sessions. Requests on a dispatcher session: play (a lent buffer, copied at once), volume, stop, ask. Clients need `grant audio`. No C client yet, so raylib has no sound |
 | app_server | — | PLANNED | window handles, z-order, input routing |
 
 ### Runtime / Loader
@@ -379,3 +379,4 @@ monolithic model may still link a server in.
 | 2026-12-25 | Task switching moved from `drivers/pit.nim` to `kernel/task_switch.nim`, and happens on a wake or a block, not only at a tick | DECISIONS.md, A woken program runs at once |
 | 2026-12-25 | Syscall 55 `nimixWaitUntil`; the local APIC is switched on, for its timer only | DECISIONS.md, Sleeping until a moment |
 | 2026-12-25 | New sound port, manifest name `sound`; syscalls 21, 26, 27 retired. Every channel counts for one program, with a limit | DECISIONS.md, Channels have an owner; The speaker needs permission |
+| 2026-12-25 | Audio server `servers/audio` behind the dispatcher; manifest names `audio`, `serve-audio`. `servers/media` is gone | DECISIONS.md, The audio server |

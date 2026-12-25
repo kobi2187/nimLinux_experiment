@@ -261,7 +261,7 @@ draw_protocol.md (PROPOSED, awaiting agreement); survey docs/surveys/rui2.md.
 | V7d | CLEAR | RUI2 for WASM (`--mm:orc`), text via `text_*` host imports | host test decodes the WASM build's command stream | V7b V8 |
 | V8 | CLEAR | **userspace WASM host (ELF)**: move wasm3 out of the kernel; per-app host process granting host imports (buffers/rings, and the native text helper: Pixie `text_*`); ORC, larger linear memory | counter example runs in the ELF host; a text import measures at native speed (host test) | buffers B8 |
 | V9 | CLEAR | **benchmark**: same RUI screen in-process (RUI + raylib/rlsw, ELF) vs server path (WASM → commands → server) | report: frame time, key-to-pixel, commands/frame, kernel calls/frame; CI gates the counts | V6 V7 V8 |
-| V10 | CLEAR | audio: thread-free miniaudio backend → virtio-snd via session ring (audio server) | 440 Hz test tone through the ring (existing wav check) | buffers rings |
+| V10 | **DONE in part** 2026-12-25 | audio server: mixes several programs, `servers/audio`. Left: a C client and raylib's thread-free miniaudio backend on top of it | 440 Hz test tone through raylib | - |
 | V12 | PARKED | AOT for app code (wasm2c, RLBox-style isolation) | only if V9 shows the interpreter alone misses the app budget | V9 |
 | V13 | PARKED | GPU acceleration: rlgl → virgl backend in the render server (VISION Q7) | server frame time within budget on a GPU host; rlsw output still the test reference | V6 V9 + VISION Q7 signal |
 | V11 | CLEAR | upstream to rui2: **text-backend seam (Pango, Pixie)**; SDF/backdrop backend hook; `{.cursor.}` parent or ORC note; optional rui_scripting / rui_shaped | PRs to kobi2187/rui2; RUI desktop runs on the Pixie backend | V7 + **stabilized** (human, 2026-11-03: push only after we stabilize; until then `patches/rui2/`) |
@@ -277,7 +277,7 @@ map). Order follows dependencies and the vertical slice.
 | R1 | CLEAR | wasm3 → per-app userspace ELF WASM host (= slice V8) | WASM apps run with no wasm3 code in the kernel image | V8 |
 | R2 | CLEAR | virtio-gpu + display → render server (= slice V6) | no gpu driver in the kernel image; screendump tests pass | R0, V6 |
 | R3 | CLEAR | virtio-input + PS/2 → input_server | keys reach apps via input_server; kernel has no input driver | R0 |
-| R4 | CLEAR | virtio-snd → audio server (= slice V10) | wav test passes via the server | R0, V10 |
+| R4 | **DONE** 2026-12-25 | virtio-snd → audio server; the driver itself stays in the kernel behind the sound port (R0) | test `audio-server` | V10 |
 | R5 | CLEAR | fb console/VT → console server; kernel keeps a serial (+ minimal panic) console | shell output on screen via the console server | R2 |
 | R6 | CLEAR | shell → `shell.elf` (+ a spawn syscall) | the QEMU suite drives the userspace shell | R5 |
 | R7 | CLEAR | virtio-blk + VFS/FatFs → blk + fs servers | `cat` through fs_server with no FS code in the kernel | R0, buffers B10 |
