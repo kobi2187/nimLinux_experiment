@@ -41,7 +41,7 @@ unsigned long long nimixUptimeSecs(void);
 /* "YYYY-MM-DD HH:MM:SS\n" from the RTC into buf (>= 20 bytes); bytes, or <0. */
 int   nimixWallClock(void* buf, int len);
 /* Whole-file access by path through the VFS (the interim, ambient-path ABI that
- * fs_server will replace with lent buffers, BACKLOG B10).
+ * the file server, servers/files, replaces: ROADMAP 7).
  * Read: bytes read (the whole file, never partial); -2 if the file exists but
  * is larger than len (retry with more room); -1 for any other failure.
  * Write: 0 or <0.

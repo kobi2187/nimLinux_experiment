@@ -19,20 +19,15 @@ proc wireSharedAbi*(av: var NimixAbiVTable) =
   av.freeRegion     = abiFreeRegion
   av.write          = abiWrite
   av.exit           = abiExit
-  av.chanSend       = abiChanSend
-  av.chanRecv       = abiChanRecv
   av.eventPublish   = abiEventPublish
   av.eventSubscribe = abiEventSubscribe
   av.eventPoll      = abiEventPoll
   av.getArgs        = abiGetArgs
   av.procList       = abiProcList
   av.schedStats     = abiSchedStats
-  av.procKillPid    = abiProcKillPid
   av.fsReadDir      = abiFsReadDir
   av.fsRead         = abiFsRead
   av.fsWrite        = abiFsWrite
-  av.capSend        = abiCapSend
-  av.chanCall       = abiChanCall
   av.sleep          = abiSleep
   av.`yield`        = abiYield
   av.sysInfo        = abiSysInfo
@@ -43,17 +38,11 @@ proc wireSharedAbi*(av: var NimixAbiVTable) =
   av.freeAnon       = abiFreeAnon
   av.sndPlay        = abiSndPlay
   av.sndDrain       = abiSndDrain
-  av.chanCreate     = abiChanCreate
-  av.capRecv        = abiCapRecv
   av.bufCreate      = abiBufCreate
   av.bufMap         = abiBufMap
   av.bufClose       = abiBufClose
   av.bufSeal        = abiBufSeal
   av.bufReturn      = abiBufReturn
-  av.bufMsgSend     = proc(name: cstring; data: pointer; dataLen: int; hs: pointer): int {.nimcall.} =
-    abiBufMsgSend(name, data, dataLen, cast[ptr BufMsgHandles](hs))
-  av.bufMsgRecv     = proc(tok: uint64; buf: pointer; bufLen: int; hs: pointer): int {.nimcall.} =
-    abiBufMsgRecv(tok, buf, bufLen, cast[ptr BufMsgHandles](hs))
   av.retired        = abiRetired
   av.chanPair       = abiChanPair
   av.chanWrite      = abiChanWrite

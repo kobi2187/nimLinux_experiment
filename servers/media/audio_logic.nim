@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0
-## audio_server pure logic — routes media requests to a PCM sink.
+## Audio server, pure logic — routes media requests to a PCM sink.
 ##
 ## Injected interface (AudioIface) so the same logic runs in the ELF server
 ## (real virtio-snd) and in host tests (recording stub). No kernel ABI imports
@@ -25,7 +25,7 @@ type
     bits*:     uint8      ## bits per sample (16 for S16LE)
 
   MediaRequest* = object
-    ## Request routed from a user app through the dispatcher to audio_server.
+    ## Request routed from a user app through the dispatcher to the audio server (not built yet: V10).
     op*:       uint32     ## full dispatcher op; low byte is a MediaOp
     pid*:      uint32     ## caller pid (for QoS accounting / cap checks)
     base*:     uint64     ## region base holding the PCM (0 for non-Play ops)

@@ -18,8 +18,6 @@ proc nimixWrite(buf: pointer; len: int) {.importc, cdecl.}
 proc nimixExit(code: int) {.importc, cdecl, noreturn.}
 proc nimixAllocRegion(size: int): pointer {.importc, cdecl.}
 proc nimixFreeRegion(p: pointer; size: int) {.importc, cdecl.}
-proc nimixChanSend(name: cstring; data: pointer; len: int): int {.importc, cdecl.}
-proc nimixChanRecv(name: cstring; buf: pointer; len: int): int {.importc, cdecl.}
 proc nimixEventSubscribe(topic: cstring): uint32 {.importc, cdecl.}
 proc nimixEventPublish(topic: cstring; data: pointer; len: int) {.importc, cdecl.}
 proc nimixEventPoll(token: uint32; buf: pointer; len: int): int {.importc, cdecl.}

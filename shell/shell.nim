@@ -13,11 +13,9 @@ import ../core/log
 import ../mm/physical_manager   # for PhysicalMemManager type
 import ../kernel/config          # for KernelModel, IsSasos, IsMicrokernel
 import ../runtime/wasm_runner
-import ../runtime/wasm_host     # CapIpc, CapEvents
 import ../runtime/elf_loader
 import ../fs/fatfs
 import ../apps/ping/ping_embedded
-import ../apps/pingpong/pingpong_embedded
 import ../kernel/abi/app_args
 import ../mm/user_window
 import devtest
@@ -42,7 +40,7 @@ import ../kernel/process/file_access
 from ../servers/dispatch/dispatch_reg import skFiles
 import ../kernel/disk/disk
 import ../kernel/process/usage
-import ../kernel/abi/nimix_abi_proc     # abiProcKillPid: the one way to kill a program
+import ../kernel/abi/nimix_abi_proc     # procKillPid: the one way to kill a program
 import ../kernel/ports/kports
 import ../input/evdev_decode
 import ../ipc/ports/input_port
@@ -62,8 +60,8 @@ type
     scClear
     scModel
     scLoadPing      ## load ping — embedded WASM
-    scLoadPingpong  ## load pingpong — actor mailbox demo
     scMount         ## mount — mount FAT disk
+    scKill          ## kill <pid> — end a program; only the shell can
     scRun           ## run <file> — load WASM from disk and execute
     scExec          ## exec <file> — load ELF from disk and jump to entry
     scLspci         ## lspci — list PCI devices
@@ -113,7 +111,6 @@ proc parseCommand*(buf: openArray[char], len: int): ShellCommand =
   if bufEq(buf, first, last, "dmesg"):     return scDmesg
   if bufEq(buf, first, last, "model"):     return scModel
   if bufEq(buf, first, last, "load ping"):      return scLoadPing
-  if bufEq(buf, first, last, "load pingpong"):  return scLoadPingpong
   if bufEq(buf, first, last, "mount"):   return scMount
   if bufEq(buf, first, last, "lspci"):   return scLspci
   if bufEq(buf, first, last, "netinfo"): return scNetinfo
@@ -131,6 +128,7 @@ proc parseCommand*(buf: openArray[char], len: int): ShellCommand =
      buf[first+2] == 'n' and buf[first+3] == ' ':  return scRun
   if last - first >= 4 and buf[first] == 'e' and buf[first+1] == 'x' and
      buf[first+2] == 'e' and buf[first+3] == 'c' and buf[first+4] == ' ':  return scExec
+  if last - first >= 4 and bufEq(buf, first, first + 4, "kill ") or bufEq(buf, first, last, "kill"): return scKill
   scUnknown
 
 # ── Command implementations ────────────────────────────────────────────────
@@ -144,9 +142,9 @@ proc cmdHelp() =
   kprint("  model            - current kernel architecture model\n")
   kprint("  mount            - mount FAT disk\n")
   kprint("  load ping        - run embedded ping WASM app\n")
-  kprint("  load pingpong    - run embedded pingpong demo\n")
+  kprint("  kill <pid>       - end a program (ps shows the numbers)\n")
   kprint("  <name> [args]    - run name / name.elf (system, servers) / name.wasm (apps)\n")
-  kprint("                     e.g. ls /, ps, top, stats, kill <pid>, hello\n")
+  kprint("                     e.g. ls /, ps, top, stats, cat notes.txt, hello\n")
   kprint("  run <file.wasm>  - load and run WASM from disk\n")
   kprint("  exec <file.elf>  - load and execute ELF from disk\n")
   kprint("  lspci            - list PCI devices\n")
@@ -254,8 +252,7 @@ proc cmdRun(filename: cstring) =
     return
   kprintInt(int64(nbytes))
   kprint(" bytes read\n")
-  let caps = [CapIpc, CapEvents]
-  let r = wasmRun(cast[ptr byte](addr diskFileBuf[0]), nbytes, caps)
+  let r = wasmRun(cast[ptr byte](addr diskFileBuf[0]), nbytes)
   if r != wasmOk:
     kprint("WASM execution failed\n")
 
@@ -340,6 +337,20 @@ proc extractArg[N: static int](buf: openArray[char]; first, last, skip: int;
     dst[di] = buf[si]; inc di; inc si
   dst[di] = '\0'
 
+proc parsePid*(s: openArray[char]): uint32 =
+  ## The program number in `s` (NUL-terminated), or 0, which no program has: not a number, or too long to be one.
+  for i, c in s:
+    if c == '\0': return
+    if c notin {'0'..'9'} or i >= 9: return 0
+    result = result * 10 + uint32(ord(c) - ord('0'))
+
+proc cmdKill(arg: openArray[char]) =
+  ## Built into the shell, because nothing else may do it: there is no syscall that ends another program.
+  let pid = parsePid(arg)
+  if pid == 0: kprint("Usage: kill <pid>\n")
+  elif procKillPid(pid) == 0: kprint("killed\n")
+  else: kprint("kill: no such program (or it is this shell)\n")
+
 proc loadFile(name: cstring): int =
   ## Read a disk file into diskFileBuf without printing. Bytes read, or -1.
   diskReadProgram(name, cast[ptr byte](addr diskFileBuf[0]), diskFileBuf.len)
@@ -347,7 +358,7 @@ proc loadFile(name: cstring): int =
 proc launchLoaded(name: cstring; nbytes: int; args: cstring) =
   ## Start what diskFileBuf holds, chosen by magic — not by extension:
   ## ELF  = system tool or server (its own ring-3 task),
-  ## WASM = regular app (sandboxed; only the capabilities it is given).
+  ## WASM = regular app (sandboxed; it reaches no server and no file).
   let p = cast[ptr UncheckedArray[byte]](addr diskFileBuf[0])
   if nbytes >= 4 and p[0] == 0x7f'u8 and p[1] == byte('E') and
      p[2] == byte('L') and p[3] == byte('F'):
@@ -356,9 +367,8 @@ proc launchLoaded(name: cstring; nbytes: int; args: cstring) =
     else: runExecElf(dataBuf, nbytes)
   elif nbytes >= 4 and p[0] == 0'u8 and p[1] == byte('a') and
        p[2] == byte('s') and p[3] == byte('m'):
-    let caps = [CapIpc, CapEvents]
     wasmSetArgs(args)
-    if wasmRun(cast[ptr byte](addr diskFileBuf[0]), nbytes, caps) != wasmOk:
+    if wasmRun(cast[ptr byte](addr diskFileBuf[0]), nbytes) != wasmOk:
       kprint("WASM execution failed\n")
   else:
     kprint("not an ELF or WASM file\n")
@@ -416,11 +426,6 @@ proc wasmLog(verb, label: string) =
 proc runWasm(label: string; data: ptr byte; len: int) =
   wasmLog("loading", label)
   if wasmRun(data, len) != wasmOk: wasmLog("error running", label)
-
-proc runWasmWithCaps(label: string; data: ptr byte; len: int) =
-  wasmLog("loading", label)
-  let caps = [CapIpc, CapEvents]
-  if wasmRun(data, len, caps) != wasmOk: wasmLog("error running", label)
 
 proc cmdChantest() =
   ## Plays the server of tests/qemu_devices.py `chan-*`: starts chantest.elf with ONE handle (its
@@ -720,7 +725,7 @@ proc cmdDispatchtest() =
   elif not waitTaskGone(cl.slot, cl.pid, 3000): fail("the client did not finish")
   if srv.slot >= 0 and not waitTaskGone(srv.slot, srv.pid, 500): fail("the file server did not stop")
   if rogue.slot >= 0 and not waitTaskGone(rogue.slot, rogue.pid, 1500): fail("the hostile server did not finish")
-  if abiProcKillPid(disp.pid) != 0: fail("the dispatcher was already gone")
+  if procKillPid(disp.pid) != 0: fail("the dispatcher was already gone")
   khDispatcherRegistry(NoHandle)
   if chClose(gHs, gCh, me, regKept) != crOk: fail("the registration channel was already closed")
   if bad == 0: kprint("dispatchtest-kernel: ok\n")
@@ -785,7 +790,7 @@ proc cmdFiletest(step: FiletestStep) =
     if bad == 0: kprint("filetest-kernel: revoked\n")
     return
   if not waitTaskGone(gFiletest.rogue.slot, gFiletest.rogue.pid, 1000): fail("the hostile client did not finish")
-  if abiProcKillPid(gFiletest.server.pid) != 0: fail("the file server was already gone")
+  if procKillPid(gFiletest.server.pid) != 0: fail("the file server was already gone")
   if not waitTaskGone(gFiletest.client.slot, gFiletest.client.pid, 1000): fail("the client did not finish")
   kportConsoleEnsure(me)                               # the dead server's disk is back
   let again = launchProgram("files_server.elf", "")
@@ -794,7 +799,7 @@ proc cmdFiletest(step: FiletestStep) =
   if waitTaskGone(again.slot, again.pid, 0) or not procTable.tasks[again.slot].used: fail("the second file server did not stay")
   faHangUp(me)
   if not waitTaskGone(again.slot, again.pid, 500): fail("the file server went on without anybody to tell it the rules")
-  if abiProcKillPid(gFiletest.disp.pid) != 0: fail("the dispatcher was already gone")
+  if procKillPid(gFiletest.disp.pid) != 0: fail("the dispatcher was already gone")
   khDispatcherRegistry(NoHandle)
   if chClose(gHs, gCh, me, gFiletest.reg) != crOk: fail("the registration channel was already closed")
   gFiletest.reg = NoHandle
@@ -829,7 +834,7 @@ proc cmdLeaktest() =
         if usageNow()[rsChannels] < before[rsChannels] + LeakerChannels:
           inc bad; kprint("leaktest-kernel: FAIL leaker never got ready\n")
         for _ in 1 .. 3: (sti(); hlt())  # it is asleep now, holding everything
-        if abiProcKillPid(p.pid) != 0:
+        if procKillPid(p.pid) != 0:
           inc bad; kprint("leaktest-kernel: FAIL leaker was not there to kill\n")
       elif not waitTaskGone(p.slot, p.pid, 1000):
         inc bad; kprint("leaktest-kernel: FAIL leaker did not finish\n")
@@ -855,8 +860,6 @@ proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
   of scMount:       cmdMount()
   of scLoadPing:
     runWasm("ping",    cast[ptr byte](unsafeAddr pingWasm[0]),     pingWasm.len)
-  of scLoadPingpong:
-    runWasmWithCaps("pingpong", cast[ptr byte](unsafeAddr pingpongWasm[0]), pingpongWasm.len)
   of scLspci:  cmdLspci()
   of scChantest: cmdChantest()
   of scIsotest: cmdIsotest()
@@ -870,6 +873,9 @@ proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
   of scDevtest:
     var dev: array[16, char]
     extractArg(buf, first, last, 7, dev); devtest(dev)
+  of scKill:
+    var arg: array[16, char]
+    extractArg(buf, first, last, 4, arg); cmdKill(arg)
   of scRun:
     var fname: array[128, char]
     extractArg(buf, first, last, 4, fname); cmdRun(cast[cstring](addr fname[0]))

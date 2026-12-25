@@ -19,7 +19,6 @@ import ../display/display_checks   # inRange
 
 const
   MaxCStr* = 512                   ## a name or path longer than this (or unterminated) is refused
-  BufMsgHandlesBytes* = 4 + 4 * 4 + 4 * 4   ## BufMsgHandles: n + 4 handles + 4 modes (kbuffers asserts it)
   SpawnReqBytes* = 4 + 8 * 4 + 8 * 4         ## n + 8 handles + 8 rights (kernel/process/launcher asserts it)
 
 type
@@ -52,8 +51,6 @@ func o(nr, p: int): ArgSpec = ArgSpec(nr: uint8(nr), kind: akOpaque, p: uint8(p)
 const ArgSpecs* = [
   b(0, 0, 1),                                  # write(buf, len)
   o(3, 0),                                     # freeRegion(p, size): p is a value
-  s(4), b(4, 1, 2),                            # chanSend(name, data, len)
-  s(5), b(5, 1, 2, wr = true),                        # chanRecv(name, buf, len)
   s(6), b(6, 1, 2),                            # eventPublish(topic, data, len)
   s(7),                                        # eventSubscribe(topic)
   b(8, 1, 2, wr = true),                                  # eventPoll(token, buf, len)
@@ -63,17 +60,10 @@ const ArgSpecs* = [
   s(13), b(13, 1, 2, wr = true),                          # fsReadDir(path, buf, len)
   s(14), b(14, 1, 2, wr = true),                          # fsRead(path, buf, len)
   s(15), b(15, 1, 2),                          # fsWrite(path, buf, len)
-  s(16), b(16, 2, 3),                          # capSend(name, tok, data, len)
-  s(17), b(17, 1, 2), o(17, 3),                # chanCall(server, data, len, replyBuf, replyLen): the 5th
-                                               #   argument cannot cross the 4-register gate, so replyLen is 0
   b(20, 0, 1, wr = true),                                 # sysInfo(buf, len)
   b(23, 0, 1, wr = true),                                 # wallClock(buf, len)
   o(25, 0),                                    # freeAnon(p, size): p is a value
   b(26, 0, 1),                                 # sndPlay(pcm, byteLen): the device DMAs from it
-  s(28),                                       # chanCreate(name)
-  b(29, 1, 2, wr = true),                                 # capRecv(tok, buf, len)
-  s(35), b(35, 1, 2), st(35, 3, BufMsgHandlesBytes, optional = true),   # bufMsgSend(name, data, len, hs)
-  b(36, 1, 2, wr = true), st(36, 3, BufMsgHandlesBytes, optional = true, wr = true),          # bufMsgRecv(tok, buf, len, hs)
   st(41, 0, 40, wr = true),                    # chanPair(req): rights and badges in, two handles out
   b(42, 1, 2), st(42, 3, 52, optional = true), # chanWrite(h, data, len, sendList): data read; list read
   b(43, 1, 2, wr = true), st(43, 3, 48, optional = true, wr = true),  # chanRead(h, buf, cap, info)
@@ -85,9 +75,9 @@ const ArgSpecs* = [
   b(53, 1, 2, wr = true)]                      # portEvent(h, buf, cap)
 
 func refusedResult*(nr: uint64): uint64 =
-  ## What a refused call returns: -1, except where the syscall's failure value is 0 (those that
-  ## return a token: eventSubscribe, chanCreate), so a caller testing `== 0` sees the failure.
-  if nr == 7 or nr == 28: 0'u64 else: high(uint64)
+  ## What a refused call returns: -1, except where the syscall's failure value is 0
+  ## (eventSubscribe, which returns a token), so a caller testing `== 0` sees the failure.
+  if nr == 7: 0'u64 else: high(uint64)
 
 func argAt(a: array[4, uint64]; i: uint8): uint64 = a[int(i) and 3]
 

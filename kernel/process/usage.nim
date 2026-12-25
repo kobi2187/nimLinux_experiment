@@ -7,7 +7,6 @@ import ../process_table
 import ../event_server
 import ../cap/capability
 import ../../mm/region_allocator
-import ../../ipc/server_chan
 import ../../ipc/handles/handle_table
 import ../../ipc/handles/channel
 import ../handles/khandles
@@ -25,7 +24,6 @@ type
     rsArenaPages = "arena pages"
     rsCaps = "capability tokens"
     rsSubscriptions = "event subscriptions"
-    rsServerChans = "named channels"
 
   Usage* = array[Resource, int]
 
@@ -44,10 +42,6 @@ proc usageOf(r: Resource): int =
   of rsArenaPages: kbufUsage().usedPages
   of rsCaps: capLiveCount()
   of rsSubscriptions: eventLiveSubscriptions()
-  of rsServerChans:
-    var n = 0
-    for ch in ownedChannels(): inc n
-    n
 
 proc usageNow*(): Usage =
   for r in Resource: result[r] = usageOf(r)

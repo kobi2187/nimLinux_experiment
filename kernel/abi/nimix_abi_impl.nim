@@ -7,7 +7,6 @@
 import ../../core/serial
 import ../../core/log
 import ../../core/ptr_helpers
-import ../../ipc/server_chan
 import ../../kernel/event_server
 import ../../kernel/traits/event
 import ../../kernel/process_table
@@ -86,75 +85,6 @@ proc abiCurrentTaskBounds*(): tuple[lo, hi: uint64] {.nimcall.} =
   if slot < 0: return (0'u64, 0'u64)
   let base = regionBase(RegionHandle(slot))
   (base, base + RegionSize)
-
-# ── IPC: named channel ────────────────────────────────────────────────────────
-
-proc abiChanSend*(name: cstring; data: pointer; dataLen: int): int {.nimcall.} =
-  ## Post a message to the named ServerChan.
-  ## Returns: 0=ok, -1=channel not found, -2=buffer full, -3=msg too large.
-  let ch = serverChanFind(name)
-  if ch == nil: return -1
-  if dataLen > ServerMsgMaxLen: return -3
-  var msg: ServerMsg
-  msg.len = uint16(dataLen)
-  copyBytes(addr msg.data[0], data, dataLen)
-  if not serverChanPost(ch[], msg): return -2
-  0
-
-proc recvInto(ch: ptr ServerChan; buf: pointer; bufLen: int): int =
-  ## Dequeue one message into buf. Bytes written, or -1 if empty.
-  var m = serverChanRecv(ch[])
-  if not m.hasValue: return -1
-  dropFlights(m.value)                      # plain receive takes no buffer handles
-  copyBytesMin(buf, bufLen, addr m.value.data[0], int(m.value.len))
-
-proc abiChanRecv*(name: cstring; buf: pointer; bufLen: int): int {.nimcall.} =
-  ## Dequeue one message from the named ServerChan into buf.
-  ## Returns bytes written, -1 if empty/not found, -3 if the channel is
-  ## server-owned (only its receive capability may drain it: abiCapRecv).
-  let ch = serverChanFind(name)
-  if ch == nil: return -1
-  if ch.recvCap != 0: return -3
-  recvInto(ch, buf, bufLen)
-
-proc abiChanCreate*(name: cstring): uint64 {.nimcall.} =
-  ## Create a named channel owned by the calling server. Returns its receive
-  ## capability (capIpc), or 0 if the name is taken or no slot/cap is free.
-  ## Senders keep addressing it by name; only the token holder can receive.
-  if name == nil: return 0
-  let pid = procTable.tasks[procTable.current].pid
-  let tok = cap.capGrant(pid, capIpc)
-  if tok.isNull: return 0
-  if serverChanAllocOwned(name, uint64(tok)) == nil:
-    cap.capRevoke(tok)
-    return 0
-  uint64(tok)
-
-proc abiCapRecv*(tok: uint64; buf: pointer; bufLen: int): int {.nimcall.} =
-  ## Receive on the channel bound to `tok`. Bytes written, -1 if empty,
-  ## -3 if the token is invalid/revoked or bound to no channel.
-  if not cap.capCheck(CapToken(tok), capIpc): return -3
-  let ch = serverChanFindByCap(tok)
-  if ch == nil: return -3
-  recvInto(ch, buf, bufLen)
-
-proc abiChanCall*(server: cstring; data: pointer; dataLen: int;
-                  replyBuf: pointer; replyBufLen: int): int {.nimcall.} =
-  ## Synchronous IPC: send to server, spin-poll reply channel.
-  let sendResult = abiChanSend(server, data, dataLen)
-  if sendResult < 0: return sendResult
-  var attempts = 0
-  const MaxAttempts = 1_000_000
-  while attempts < MaxAttempts:
-    let n = abiChanRecv(server, replyBuf, replyBufLen)
-    if n >= 0: return n
-    inc attempts
-  -1  # timeout
-
-proc abiCapSend*(name: cstring; tok: uint64; data: pointer; dataLen: int): int {.nimcall.} =
-  ## Capability-gated chanSend. Returns -3 if token is invalid or lacks capIpc.
-  if not cap.capCheck(CapToken(tok), capIpc): return -3
-  abiChanSend(name, data, dataLen)
 
 # ── IPC: event pub/sub ────────────────────────────────────────────────────────
 

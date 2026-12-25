@@ -20,14 +20,6 @@ type
     write*: proc(buf: pointer; len: int) {.nimcall.}
     exit*:  proc(code: int) {.nimcall.}
 
-    # ── IPC: named channel (ServerChan) ───────────────────────────────────────
-    chanSend*: proc(name: cstring; data: pointer; dataLen: int): int {.nimcall.}
-      ## Post `dataLen` bytes to the named channel. Returns 0=ok, -1=not found, -2=full.
-
-    chanRecv*: proc(name: cstring; buf: pointer; bufLen: int): int {.nimcall.}
-      ## Dequeue one message from the named channel into buf.
-      ## Returns number of bytes written, or -1 if empty / not found.
-
     # ── IPC: event pub/sub ────────────────────────────────────────────────────
     eventPublish*:   proc(topic: cstring; data: pointer; dataLen: int) {.nimcall.}
       ## Publish an event to all subscribers on topic.
@@ -45,23 +37,12 @@ type
       ## Serialize process table as text. Returns bytes written.
     schedStats*:  proc(buf: pointer; len: int): int {.nimcall.}
       ## Serialize scheduler stats as text. Returns bytes written.
-    procKillPid*: proc(pid: uint32): int {.nimcall.}
-      ## Kill task by PID. Returns 0=ok, -1=not found.
     fsReadDir*:   proc(path: cstring; buf: pointer; len: int): int {.nimcall.}
       ## List directory entries as newline-separated names. Returns bytes written.
     fsRead*: proc(path: cstring; buf: pointer; len: int): int {.nimcall.}
       ## Read entire file into buf. Returns bytes read, or negative on error.
     fsWrite*: proc(path: cstring; buf: pointer; len: int): int {.nimcall.}
       ## Write buf to file at path. Returns 0=ok, negative=error.
-
-    # ── Capability-gated IPC ──────────────────────────────────────────────────
-    capSend*: proc(name: cstring; tok: uint64; data: pointer; dataLen: int): int {.nimcall.}
-      ## Like chanSend but requires a valid capIpc token. Returns -3 on permission denied.
-
-    # ── Synchronous IPC ───────────────────────────────────────────────────────
-    chanCall*: proc(server: cstring; data: pointer; dataLen: int;
-                    replyBuf: pointer; replyBufLen: int): int {.nimcall.}
-      ## Send to server and spin-wait for reply. Returns reply bytes written, or -1.
 
     # ── Timing ────────────────────────────────────────────────────────────────
     sleep*: proc(ticks: uint64) {.nimcall.}
@@ -105,13 +86,6 @@ type
       ## (buffers submitted but not yet consumed). A streaming caller polls this
       ## to apply backpressure: when sndPlay returns -2, drain then retry.
 
-    # ── IPC: server-owned channels (capability receive) ───────────────────────
-    chanCreate*:  proc(name: cstring): uint64 {.nimcall.}
-      ## Create a named channel owned by the caller; returns its receive
-      ## capability (0 = name taken / no slot). Senders still use chanSend(name).
-    capRecv*:     proc(tok: uint64; buf: pointer; bufLen: int): int {.nimcall.}
-      ## Receive on the channel bound to `tok`. Bytes, -1 empty, -3 bad token.
-
     # ── Buffers: bulk data by handle (ipc/buffers, docs/proposals/bulk_data.md)
     # Errors are -ord(BufError). A handle is a per-task value.
     bufCreate*:   proc(size: int): int {.nimcall.}
@@ -123,13 +97,8 @@ type
       ## owned → sealed: read-only for every holder, forever.
     bufReturn*:   proc(h: uint32): int {.nimcall.}
       ## A borrower ends its lend.
-    bufMsgSend*:  proc(name: cstring; data: pointer; dataLen: int; hs: pointer): int {.nimcall.}
-      ## Post to a named channel with handles (hs: BufMsgHandles: n, handle[], mode[]).
-    bufMsgRecv*:  proc(tok: uint64; buf: pointer; bufLen: int; hs: pointer): int {.nimcall.}
-      ## Receive on a channel by receive capability, taking its handles (hs out).
     retired*:        proc(): int {.nimcall.}
-      ## Syscalls 37-40 (display info/present/modes/setMode) are retired: the display is a device PORT now
-      ## (nimixPortCall on the handle `grant display` gives). The numbers stay reserved and refuse with -1.
+      ## Every retired syscall number (arch/x86_64/syscall_gate.nim lists them): it refuses with -1 and is never reused.
 
     # ── Handles and channels (docs/proposals/capabilities.md) ─────────────────
     # A handle is an entry in the CALLING task's own table. Errors are -ord(ChResult).

@@ -13,10 +13,8 @@ import ../../kernel/driver_registry
 import ../../kernel/module_loader
 import ../../kernel/event_server
 import ../../mm/region_allocator
-import ../../ipc/server_chan
 import ../../kernel/cap/capability
 import ../../kernel/cap/cap_registry
-import ../../servers/ping_server
 import ../../drivers/virtio/virtio_net
 import ../../drivers/virtio/virtio_blk
 import ../../drivers/virtio/virtio_gpu
@@ -223,15 +221,12 @@ proc initModules*() =
 # ═══════════════════════════════════════════════════════════════════════════
 
 proc initIPC*() =
-  ## Setup region allocator + ServerChan registry.
+  ## Setup the region allocator.
   regionAllocInit()
   let testHandle = regionAlloc(4096)
   assert regionValid(testHandle), "regionAlloc test failed"
   regionFree(testHandle)
   klog(llInfo, "[SERVICES] ✓ Region allocator verified")
-
-  serverChanRegistryInit()
-  klog(llInfo, "[SERVICES] ✓ ServerChan registry ready")
 
 proc initFilesystems*() =
   ## Register VFS drivers (mounting stays lazy, on first use). Order matters:
@@ -260,13 +255,8 @@ proc initSyscallGate*() =
   klog(llInfo, "[SERVICES] ✓ Syscall gate ready (ring 0<->3)")
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Stage 6: Boot Services (Ping, FS)
+# Stage 6: Disk
 # ═══════════════════════════════════════════════════════════════════════════
-
-proc initPingServer*() =
-  ## Spawn ping_server for IPC demo.
-  pingServerInit()
-  klog(llInfo, "[SERVICES] ✓ Ping server ready")
 
 proc mountFatDisk*(): bool =
   ## Mount FAT filesystem from disk.
@@ -320,7 +310,6 @@ proc initServices*() =
   # Stage 4
   klog(llInfo, "[SERVICES] Stage 4: IPC infrastructure")
   initIPC()
-  initPingServer()
 
   # Stage 5
   klog(llInfo, "[SERVICES] Stage 5: Syscall gate")

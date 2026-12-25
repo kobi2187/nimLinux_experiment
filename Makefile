@@ -75,7 +75,7 @@ NIM_WASM = $(NIM) c --skipParentCfg --skipUserCfg --hints:off \
            --passC:"--target=wasm32-wasi -nostdlib -isystem $(WASI_INCLUDE)" \
            --passL:"--target=wasm32-wasi -nostdlib -Wl,--no-entry \
                     -Wl,--export=_start -Wl,--allow-undefined"
-WASM_APPS = build/apps/hello.wasm build/apps/cat.wasm
+WASM_APPS = build/apps/hello.wasm
 
 wasm-apps: $(WASM_APPS)
 
@@ -118,12 +118,11 @@ NIM_APP = $(NIM) c --skipParentCfg --skipUserCfg \
           --path:$(CURDIR)/apps/nim \
           --nimblePath:$(HOME)/.nimble/pkgs2
 
-NIM_TOOLS = ps kill stats ls top fault buftest clocktest dispclient dispserver disprogue filesclient
+NIM_TOOLS = ps stats ls cat top fault buftest clocktest dispclient dispserver disprogue filesclient
 
-nim-apps: build/apps/ping_server.elf \
-          $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) \
+nim-apps: $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) \
           build/apps/dispatch_server.elf build/apps/files_server.elf \
-          build/apps/fs_server.elf build/apps/user_tests.elf
+          build/apps/user_tests.elf
 	@sh tests/check_heap_alignment.sh $^
 
 # ── C apps: libnimix + picolibc (V2b) ───────────────────────────────────────
@@ -195,10 +194,6 @@ build/apps/user_tests.elf: tests/user_tests/main.nim tests/user_tests/panicoverr
 	@mkdir -p build/apps
 	$(NIM_APP_TEST) -o:$@ $<
 
-build/apps/ping_server.elf: servers/ping/ping_server_elf.nim servers/ping/ping_logic.nim kernel/abi/nimix_abi.h build/nimix_abi_stub.o FORCE
-	@mkdir -p build/apps
-	$(NIM_APP) --path:$(CURDIR)/servers/ping --path:$(CURDIR)/apps/nim -o:$@ $<
-
 # System tools: apps/nim/<name>/<name>.nim → build/apps/<name>.elf
 $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))): build/apps/%.elf: apps/nim/$$*/$$*.nim kernel/abi/nimix_abi_stub.c build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
@@ -213,14 +208,10 @@ build/apps/dispatch_server.elf: servers/dispatch/dispatch_server_elf.nim servers
 	@mkdir -p build/apps
 	$(NIM_APP) --path:$(CURDIR)/servers/dispatch --path:$(CURDIR)/apps/nim -o:$@ $<
 
-# The file server: FatFs over the disk port, behind the dispatcher (servers/fs is the old one, on named channels).
+# The file server: FatFs over the disk port, behind the dispatcher.
 build/apps/files_server.elf: servers/files/files_server_elf.nim build/nimix_abi_stub.o FORCE
 	@mkdir -p build/apps
 	$(NIM_APP) --path:$(CURDIR)/servers/files --path:$(CURDIR)/apps/nim -o:$@ $<
-
-build/apps/fs_server.elf: servers/fs/fs_server_elf.nim servers/fs/fs_logic.nim  build/nimix_abi_stub.o FORCE
-	@mkdir -p build/apps
-	$(NIM_APP) --path:$(CURDIR)/servers/fs --path:$(CURDIR)/servers/dispatch --path:$(CURDIR)/apps/nim -o:$@ $<
 
 apps: apps/ping/ping_embedded.nim
 
@@ -347,9 +338,9 @@ $(DISK):
 
 # Add/update WASM and ELF files on the disk image (uses mtools — no sudo)
 # Regular apps (.wasm) + system tools and servers (.elf) + sample data.
-disk-add-apps: apps/ping/ping.wasm apps/pingpong/pingpong.wasm nim-apps c-apps wasm-apps
-	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) apps/ping/ping.wasm apps/pingpong/pingpong.wasm $(WASM_APPS) ::
-	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) build/apps/dispatch_server.elf build/apps/files_server.elf build/apps/fs_server.elf build/apps/ping_server.elf build/apps/user_tests.elf $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))) ::
+disk-add-apps: apps/ping/ping.wasm nim-apps c-apps wasm-apps
+	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) apps/ping/ping.wasm $(WASM_APPS) ::
+	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) build/apps/dispatch_server.elf build/apps/files_server.elf build/apps/user_tests.elf $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))) ::
 	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) apps/data/notes.txt apps/manifests/*.mf apps/manifests/system.pol ::
 
 # Add a single file: make disk-add FILE=myapp.wasm
@@ -397,7 +388,6 @@ HOST_TESTS = \
   tests/test_module_loader.nim \
   tests/test_kernel_module_integration.nim \
   tests/test_tss.nim \
-  tests/test_server_chan.nim \
   tests/test_capability.nim \
   tests/test_cap_registry.nim \
   tests/test_region_allocator.nim \
@@ -407,10 +397,8 @@ HOST_TESTS = \
   tests/test_dispatch_queue.nim \
   tests/test_dispatch2.nim \
   tests/test_flatbuffers.nim \
-  tests/test_msgpack_chan.nim \
   tests/test_mailbox.nim \
   tests/test_audio_logic.nim \
-  tests/test_fs_logic.nim \
   tests/test_virtio.nim \
   tests/test_bit_intrinsics.nim \
   tests/test_user_window.nim \
@@ -418,7 +406,6 @@ HOST_TESTS = \
 HOST_TESTS_TESTING = \
   tests/test_osalloc.nim \
   tests/test_fd_table.nim \
-  tests/test_sync_ipc.nim \
   tests/test_sleep.nim
 HOST_TESTS_NOHW = \
   tests/test_fatfs_write.nim \

@@ -726,6 +726,7 @@ def test_abi_hostile(tmp, iso, bios) -> list:
     g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
     try:
         try:
+            g.run("leaker hang", until="App spawned")  # a bystander: abifuzz tries to kill every program by its number
             mark = len(g.out)
             g.type("abifuzz")
             done = g.wait("app exit code", 90, mark)
@@ -743,6 +744,18 @@ def test_abi_hostile(tmp, iso, bios) -> list:
         out = g.run("version")
         if "NimixOS" not in out:
             results.append(("abi-hostile-alive", False, "shell dead after abifuzz: " + out[-300:]))
+        try:
+            def bystander():
+                return re.search(r"^\s*(\d+)\b.*leaker", g.run("ps", until="app exit code"), re.M)
+            victim = bystander()
+            assert victim, "abifuzz killed another program"
+            assert "Usage" in g.run("kill " + victim.group(1) + "x"), "kill took something that is not a number"
+            assert "no such program" in g.run("kill 99999"), "kill of a program that does not exist"
+            assert "killed" in g.run("kill " + victim.group(1)), "the shell could not kill it"
+            assert not bystander(), "killed, but still listed"
+            results.append(("kill", True, "a program cannot kill another one; the shell can"))
+        except Exception as e:                 # noqa: BLE001
+            results.append(("kill", False, str(e)))
     finally:
         g.close()
     return results

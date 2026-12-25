@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0
 ## NimixOS ABI — process management procs.
-## Provides: abiGetArgs, abiProcList, abiSchedStats, abiProcKillPid.
+## Provides: abiGetArgs, abiProcList, abiSchedStats; and procKillPid, for the kernel and the shell only.
 
 import ../../kernel/process_table
 import task_cleanup
@@ -75,9 +75,9 @@ proc abiSchedStats*(buf: pointer; len: int): int {.nimcall.} =
   if pos < len: dst[pos] = '\0'
   pos
 
-proc abiProcKillPid*(pid: uint32): int {.nimcall.} =
-  ## Kill a task by PID and release everything it owns. Returns 0=ok, -1=not found (or the caller itself: a
-  ## program ends itself with exit, this call could not return to it).
+proc procKillPid*(pid: uint32): int =
+  ## Kill a task by PID and release everything it owns. Returns 0=ok, -1=not found (or the caller itself:
+  ## this call could not return to it). Not a syscall: a program that could name any other could end it.
   ## Release FIRST: the cleanup finds the task's handles and buffers through its live table entry. Killing first
   ## left them all in the slot, for the next program started there to inherit. Interrupts are off so that the
   ## victim cannot run with half its resources gone (the shell calls this with them on).

@@ -31,25 +31,27 @@ var syscallScratchRsp* {.exportc: "syscallScratchRsp".}: uint64
 # Ordinals MUST stay in sync with NimixAbiVTable field order and with
 # the numbers baked into app trampolines by the ELF loader.
 
+# A retired number refuses forever and is never reused: 4, 5, 16, 17, 28, 29, 35 and 36 sent to a server by NAME (any
+# program could reach any server; now a channel is a handle you were given), 12 killed any program by its number.
 type NimixSyscall* = enum
   scWrite          =  0
   scExit           =  1
   scAllocRegion    =  2
   scFreeRegion     =  3
-  scChanSend       =  4
-  scChanRecv       =  5
+  scRetired4       =  4
+  scRetired5       =  5
   scEventPublish   =  6
   scEventSubscribe =  7
   scEventPoll      =  8
   scGetArgs        =  9
   scProcList       = 10
   scSchedStats     = 11
-  scProcKillPid    = 12
+  scRetired12      = 12
   scFsReadDir      = 13
   scFsRead         = 14
   scFsWrite        = 15
-  scCapSend        = 16
-  scChanCall       = 17
+  scRetired16      = 16
+  scRetired17      = 17
   scSleep          = 18
   scYield          = 19
   scSysInfo        = 20
@@ -60,15 +62,15 @@ type NimixSyscall* = enum
   scFreeAnon       = 25
   scSndPlay        = 26
   scSndDrain       = 27
-  scChanCreate     = 28
-  scCapRecv        = 29
+  scRetired28      = 28
+  scRetired29      = 29
   scBufCreate      = 30
   scBufMap         = 31
   scBufClose       = 32
   scBufSeal        = 33
   scBufReturn      = 34
-  scBufMsgSend     = 35
-  scBufMsgRecv     = 36
+  scRetired35      = 35
+  scRetired36      = 36
   scRetired37      = 37   ## were display info/present/modes/setMode: now the display PORT (nimixPortCall); numbers are never reused
   scRetired38      = 38
   scRetired39      = 39
@@ -96,23 +98,23 @@ const NimixSyscallSymbol*: array[NimixSyscall, cstring] = [
   ## (test_syscall_table cross-checks them).
   scWrite: "nimixWrite", scExit: "nimixExit",
   scAllocRegion: "nimixAllocRegion", scFreeRegion: "nimixFreeRegion",
-  scChanSend: "nimixChanSend", scChanRecv: "nimixChanRecv",
+  scRetired4: "nimixRetired4", scRetired5: "nimixRetired5",
   scEventPublish: "nimixEventPublish", scEventSubscribe: "nimixEventSubscribe",
   scEventPoll: "nimixEventPoll", scGetArgs: "nimixGetArgs",
   scProcList: "nimixProcList", scSchedStats: "nimixSchedStats",
-  scProcKillPid: "nimixProcKillPid", scFsReadDir: "nimixFsReadDir",
+  scRetired12: "nimixRetired12", scFsReadDir: "nimixFsReadDir",
   scFsRead: "nimixFsRead", scFsWrite: "nimixFsWrite",
-  scCapSend: "nimixCapSend", scChanCall: "nimixChanCall",
+  scRetired16: "nimixRetired16", scRetired17: "nimixRetired17",
   scSleep: "nimixSleep", scYield: "nimixYield",
   scSysInfo: "nimixSysInfo", scGrantRegion: "nimixGrantRegion",
   scUptimeSecs: "nimixUptimeSecs", scWallClock: "nimixWallClock",
   scMapAnon: "nimixMapAnon", scFreeAnon: "nimixFreeAnon",
   scSndPlay: "nimixSndPlay", scSndDrain: "nimixSndDrain",
-  scChanCreate: "nimixChanCreate", scCapRecv: "nimixCapRecv",
+  scRetired28: "nimixRetired28", scRetired29: "nimixRetired29",
   scBufCreate: "nimixBufCreate", scBufMap: "nimixBufMap",
   scBufClose: "nimixBufClose", scBufSeal: "nimixBufSeal",
-  scBufReturn: "nimixBufReturn", scBufMsgSend: "nimixBufMsgSend",
-  scBufMsgRecv: "nimixBufMsgRecv",
+  scBufReturn: "nimixBufReturn", scRetired35: "nimixRetired35",
+  scRetired36: "nimixRetired36",
   scRetired37: "nimixRetired37", scRetired38: "nimixRetired38",
   scRetired39: "nimixRetired39", scRetired40: "nimixRetired40",
   scChanPair: "nimixChanPair", scChanWrite: "nimixChanWrite", scChanRead: "nimixChanRead",
@@ -135,20 +137,20 @@ proc syscallTableInit*() =
   syscallTable[ 1] = cast[uint64](v.exit)
   syscallTable[ 2] = cast[uint64](v.allocRegion)
   syscallTable[ 3] = cast[uint64](v.freeRegion)
-  syscallTable[ 4] = cast[uint64](v.chanSend)
-  syscallTable[ 5] = cast[uint64](v.chanRecv)
+  syscallTable[ 4] = cast[uint64](v.retired)
+  syscallTable[ 5] = cast[uint64](v.retired)
   syscallTable[ 6] = cast[uint64](v.eventPublish)
   syscallTable[ 7] = cast[uint64](v.eventSubscribe)
   syscallTable[ 8] = cast[uint64](v.eventPoll)
   syscallTable[ 9] = cast[uint64](v.getArgs)
   syscallTable[10] = cast[uint64](v.procList)
   syscallTable[11] = cast[uint64](v.schedStats)
-  syscallTable[12] = cast[uint64](v.procKillPid)
+  syscallTable[12] = cast[uint64](v.retired)
   syscallTable[13] = cast[uint64](v.fsReadDir)
   syscallTable[14] = cast[uint64](v.fsRead)
   syscallTable[15] = cast[uint64](v.fsWrite)
-  syscallTable[16] = cast[uint64](v.capSend)
-  syscallTable[17] = cast[uint64](v.chanCall)
+  syscallTable[16] = cast[uint64](v.retired)
+  syscallTable[17] = cast[uint64](v.retired)
   syscallTable[18] = cast[uint64](v.sleep)
   syscallTable[19] = cast[uint64](v.`yield`)
   syscallTable[20] = cast[uint64](v.sysInfo)
@@ -159,15 +161,15 @@ proc syscallTableInit*() =
   syscallTable[25] = cast[uint64](v.freeAnon)
   syscallTable[26] = cast[uint64](v.sndPlay)
   syscallTable[27] = cast[uint64](v.sndDrain)
-  syscallTable[28] = cast[uint64](v.chanCreate)
-  syscallTable[29] = cast[uint64](v.capRecv)
+  syscallTable[28] = cast[uint64](v.retired)
+  syscallTable[29] = cast[uint64](v.retired)
   syscallTable[30] = cast[uint64](v.bufCreate)
   syscallTable[31] = cast[uint64](v.bufMap)
   syscallTable[32] = cast[uint64](v.bufClose)
   syscallTable[33] = cast[uint64](v.bufSeal)
   syscallTable[34] = cast[uint64](v.bufReturn)
-  syscallTable[35] = cast[uint64](v.bufMsgSend)
-  syscallTable[36] = cast[uint64](v.bufMsgRecv)
+  syscallTable[35] = cast[uint64](v.retired)
+  syscallTable[36] = cast[uint64](v.retired)
   syscallTable[37] = cast[uint64](v.retired)
   syscallTable[38] = cast[uint64](v.retired)
   syscallTable[39] = cast[uint64](v.retired)

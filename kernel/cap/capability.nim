@@ -5,7 +5,7 @@ import ../../mm/region_allocator
 
 type
   CapRight* = enum
-    capIpc    ## send/recv on named channels
+    capIpc    ## send/recv on the SASOS model's own channels (every task gets one)
     capFs     ## file system access
     capNet    ## network access
     capAdmin  ## kill other tasks, spawn servers
