@@ -54,7 +54,7 @@ proc resetLink(kind: PortKind) =
   gLinks[kind] = directLink(gModules[kind])
   case kind
   of pkInput: gInputEmit = directEmitter(addr gLinks[pkInput])
-  of pkDisplay, pkDisk: discard                     # no events, so nothing to emit through
+  of pkDisplay, pkDisk, pkSound: discard                     # no events, so nothing to emit through
 
 proc kportInstallModule*(kind: PortKind; handler: Handler; onReleased: proc() {.nimcall.} = nil) =
   ## The owner of a device module installs it (hook inversion: this module does not import the device).
@@ -91,6 +91,7 @@ proc kportInit*() =
   kportInstallModule(pkInput, inputHandler)
   kportInstallModule(pkDisplay, refusingHandler)    # replaced by kernel/display's module at its init
   kportInstallModule(pkDisk, refusingHandler)       # replaced by kernel/disk's module at its init
+  kportInstallModule(pkSound, refusingHandler)      # replaced by kernel/sound's module at its init
   chSetDestroyHook(kportOnDestroyed)
   gPortProbe = portProbe
 
@@ -188,7 +189,7 @@ proc abiPortCall*(h: uint32; buf: pointer; len: int; cap: int): int {.nimcall.} 
     putPayload(rep, uint8(ord(kind)))              # answered here, for every port alike
   else:
     case kind
-    of pkInput, pkDisplay, pkDisk:                  # all are direct links today; the device module answers
+    of pkInput, pkDisplay, pkDisk, pkSound:                  # all are direct links today; the device module answers
       var q = req
       let fl = disableInterrupts()
       var s = submit(gLinks[kind], gHs, gCh, q)
@@ -210,7 +211,7 @@ proc abiPortEvent*(h: uint32; buf: pointer; cap: int): int {.nimcall.} =
   var m: PortMsg
   var got = false
   case kind
-  of pkInput, pkDisplay, pkDisk:                    # the display and the disk have no events: their rings stay empty
+  of pkInput, pkDisplay, pkDisk, pkSound:                    # only input has events: the other rings stay empty
     let fl = disableInterrupts()
     got = nextEvent(gLinks[kind], gHs, gCh, m)
     restoreInterrupts(fl)

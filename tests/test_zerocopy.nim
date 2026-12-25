@@ -55,14 +55,6 @@ proc testGrantRegionMemWriteCapCheckPasses() =
   assert not tok.isNull and capCheck(tok, capMemWrite)
   echo "PASS: capMemWrite grant passes capCheck"
 
-proc testOnlyOwnerOrGrantHolderMayMint() =
-  setup()
-  assert capMayGrantRegion(1, ownSlot = 0, slot = 0), "owner may"
-  assert not capMayGrantRegion(99, ownSlot = -1, slot = 0), "a stranger may not"
-  discard capGrantRegion(0, 99, capMemGrant)
-  assert capMayGrantRegion(99, ownSlot = -1, slot = 0), "capMemGrant holder may"
-  echo "PASS: only the owner or a capMemGrant holder may mint region caps"
-
 proc testFreedWhileReferencedIsNotReused() =
   setup()
   let reader = capGrantRegion(0, 7, capMemRead)
@@ -96,7 +88,6 @@ when isMainModule:
   testLastReferenceReleases()
   testGrantRegionInvalidSlotReturnsNullCap()
   testGrantRegionMemWriteCapCheckPasses()
-  testOnlyOwnerOrGrantHolderMayMint()
   testFreedWhileReferencedIsNotReused()
   testDoubleFreeIgnored()
   testRevokeAllOfReleasesHeldRegions()

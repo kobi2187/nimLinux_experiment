@@ -55,13 +55,13 @@ type NimixSyscall* = enum
   scSleep          = 18
   scYield          = 19
   scSysInfo        = 20
-  scGrantRegion    = 21
+  scRetired21      = 21
   scUptimeSecs     = 22
   scWallClock      = 23
   scMapAnon        = 24
   scFreeAnon       = 25
-  scSndPlay        = 26
-  scSndDrain       = 27
+  scRetired26      = 26
+  scRetired27      = 27
   scRetired28      = 28
   scRetired29      = 29
   scBufCreate      = 30
@@ -107,10 +107,10 @@ const NimixSyscallSymbol*: array[NimixSyscall, cstring] = [
   scFsRead: "nimixFsRead", scFsWrite: "nimixFsWrite",
   scRetired16: "nimixRetired16", scRetired17: "nimixRetired17",
   scSleep: "nimixSleep", scYield: "nimixYield",
-  scSysInfo: "nimixSysInfo", scGrantRegion: "nimixGrantRegion",
+  scSysInfo: "nimixSysInfo", scRetired21: "nimixRetired21",
   scUptimeSecs: "nimixUptimeSecs", scWallClock: "nimixWallClock",
   scMapAnon: "nimixMapAnon", scFreeAnon: "nimixFreeAnon",
-  scSndPlay: "nimixSndPlay", scSndDrain: "nimixSndDrain",
+  scRetired26: "nimixRetired26", scRetired27: "nimixRetired27",
   scRetired28: "nimixRetired28", scRetired29: "nimixRetired29",
   scBufCreate: "nimixBufCreate", scBufMap: "nimixBufMap",
   scBufClose: "nimixBufClose", scBufSeal: "nimixBufSeal",
@@ -155,13 +155,13 @@ proc syscallTableInit*() =
   syscallTable[18] = cast[uint64](v.sleep)
   syscallTable[19] = cast[uint64](v.`yield`)
   syscallTable[20] = cast[uint64](v.sysInfo)
-  syscallTable[21] = cast[uint64](v.grantRegion)
+  syscallTable[21] = cast[uint64](v.retired)
   syscallTable[22] = cast[uint64](v.uptimeSecs)
   syscallTable[23] = cast[uint64](v.wallClock)
   syscallTable[24] = cast[uint64](v.mapAnon)
   syscallTable[25] = cast[uint64](v.freeAnon)
-  syscallTable[26] = cast[uint64](v.sndPlay)
-  syscallTable[27] = cast[uint64](v.sndDrain)
+  syscallTable[26] = cast[uint64](v.retired)
+  syscallTable[27] = cast[uint64](v.retired)
   syscallTable[28] = cast[uint64](v.retired)
   syscallTable[29] = cast[uint64](v.retired)
   syscallTable[30] = cast[uint64](v.bufCreate)

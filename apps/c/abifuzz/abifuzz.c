@@ -29,9 +29,6 @@ int   nimixEventPoll(unsigned int token, void *buf, int len);
 int   nimixProcList(void *buf, int len);
 int   nimixSchedStats(void *buf, int len);
 int   nimixSysInfo(void *buf, int len);
-unsigned long long nimixGrantRegion(int slot, unsigned int right);
-int   nimixSndPlay(const void *pcm, int len);
-int   nimixSndDrain(void);
 
 static int fails, checks;
 static void chk(int ok, const char *what) {
@@ -70,7 +67,6 @@ int main(void) {
         NEG(nimixFsWrite("/FUZZ.TMP", p, 8), "fsWrite buf");
         NEG(nimixSysInfo(p, 64), "sysInfo");
         NEG(nimixWallClock(p, 64), "wallClock");
-        NEG(nimixSndPlay(p, 64), "sndPlay");
         NEG(nimixWaitUntil(p, 1, 1), "waitUntil items");
         NEG(nimixWaitUntil(p, -1, 1), "waitUntil negative count");
         NEG(nimixWaitUntil(p, 0x20000001, 1), "waitUntil count that wraps");
@@ -98,7 +94,6 @@ int main(void) {
         NEG(nimixFsWrite("/FUZZ.TMP", buf, n), "fsWrite len");
         NEG(nimixSysInfo(buf, n), "sysInfo len");
         NEG(nimixWallClock(buf, n), "wallClock len");
-        NEG(nimixSndPlay(buf, n), "sndPlay len");
         NEG(nimixPortCall(NIMIX_BOOTSTRAP_HANDLE, buf, n, n), "portCall len");
     }
 
@@ -117,9 +112,6 @@ int main(void) {
     NEG(nimixBufClose(0xFFFFFFFFu), "bufClose(stale)");
     NEG(nimixBufSeal(0xFFFFFFFFu), "bufSeal(stale)");
     NEG(nimixBufReturn(0xFFFFFFFFu), "bufReturn(stale)");
-    NIL(nimixGrantRegion(-1, 4), "grantRegion(slot -1)");
-    NIL(nimixGrantRegion(99999, 4), "grantRegion(slot 99999)");
-    NIL(nimixGrantRegion(0, 99), "grantRegion(right 99)");
     NEG(nimixEventPoll(0, buf, 8), "eventPoll(token 0)");
     NEG(nimixEventPoll(0xFFFFFFFFu, buf, 8), "eventPoll(stale token)");
     NEG(nimixPortEvent(0xFFFFFFFFu, buf, 256), "portEvent(forged handle)");

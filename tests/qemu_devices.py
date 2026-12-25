@@ -1163,6 +1163,36 @@ def test_display_isolation(tmp, iso, bios) -> list:
     return results
 
 
+def test_sound_port(tmp, iso, bios) -> list:
+    """The speaker belongs to the one program that was given it. soundthief (no manifest) gets nothing, also through the
+    retired system calls. A holder that ends with a full queue leaves an empty one. The recording is the clean tone."""
+    wav = os.path.join(tmp, "port.wav")
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk", "snd"), wav=wav)
+    try:
+        def step(cmd, done):
+            mark = len(g.out)
+            g.type(cmd)
+            assert g.wait(done, 40, mark), f"{cmd}: no '{done}': " + g.text(mark)[-900:]
+            assert g.wait("app exit code", 10, mark), f"{cmd} did not end: " + g.text(mark)[-600:]
+            return g.text(mark)
+        out = step("soundthief", "soundthief: refused")
+        assert "launcher: soundthief.elf grants: none" in out, "it was granted something: " + out[-600:]
+        out = step("soundtest cut", "soundtest: cut")
+        assert "launcher: soundtest.elf grants: sound" in out, "grants: " + out[-600:]
+        step("soundtest", "soundtest: ok")
+        step("soundthief", "soundthief: refused")      # also after a program has had it
+    except Exception as e:                     # noqa: BLE001
+        return [("sound-port", False, str(e))]
+    finally:
+        g.close()
+    try:
+        heard = check_snd(wav)
+        assert int(heard.split()[0]) == 43 * 1024, "not the whole tone: " + heard
+        return [("sound-port", True, "only the holder plays, its queue ends with it; recorded " + heard)]
+    except Exception as e:                     # noqa: BLE001
+        return [("sound-port", False, str(e))]
+
+
 def test_disk_port(tmp, iso, bios) -> list:
     """M3: the raw disk belongs to the one program that was given it. disktest (manifest: grant disk) reads and writes
     sectors, is refused everything outside the disk or its buffers, sees the kernel's file calls refused meanwhile, and
@@ -1410,6 +1440,7 @@ def main():
             results += test_wake(tmp, a.iso, a.bios)
             results += test_keyboard_isolation(tmp, a.iso, a.bios)
             results += test_display_isolation(tmp, a.iso, a.bios)
+            results += test_sound_port(tmp, a.iso, a.bios)
             results += test_disk_port(tmp, a.iso, a.bios)
             results += test_files(tmp, a.iso, a.bios)
             results += test_stack_guard(tmp, a.iso, a.bios)

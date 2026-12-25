@@ -22,13 +22,15 @@ suite "port contract":
     for needle in ["NimixKeyWire", "NimixMotionWire", "NimixButtonWire", "NimixWheelWire", "NimixLostWire",
                    "NimixPresentWire", "NimixSetModeWire", "NimixDisplayModesWire", "NimixDisplayInfoWire", "NimixInputInfo",
                    "NIMIX_InputKind_ikLost", "NIMIX_DisplayOp_doPresent", "NIMIX_PortKind_pkDisplay",
-                   "NimixDiskInfoWire", "NimixDiskIoWire", "NIMIX_DiskOp_koWrite", "NIMIX_PortKind_pkDisk"]:
+                   "NimixDiskInfoWire", "NimixDiskIoWire", "NIMIX_DiskOp_koWrite", "NIMIX_PortKind_pkDisk",
+                   "NimixSoundInfoWire", "NimixSoundPlayWire", "NimixSoundQueuedWire", "NIMIX_SoundOp_soEnd", "NIMIX_PortKind_pkSound"]:
       check needle in h
-    check h.count("_Static_assert") == 13            # one size check per struct
+    check h.count("_Static_assert") == 16            # one size check per struct
 
   test "vectors cover every event kind and every display request":
     let v = generateVectors()
     for kind in ["event key", "event motion", "event button", "event wheel", "event lost",
                  "request info", "request modes", "request setmode", "request present",
-                 "disk info", "disk read", "disk write"]:
+                 "disk info", "disk read", "disk write",
+                 "sound info", "sound play", "sound queued", "sound end"]:
       check kind in v

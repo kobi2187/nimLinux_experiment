@@ -63,7 +63,6 @@ const ArgSpecs* = [
   b(20, 0, 1, wr = true),                                 # sysInfo(buf, len)
   b(23, 0, 1, wr = true),                                 # wallClock(buf, len)
   o(25, 0),                                    # freeAnon(p, size): p is a value
-  b(26, 0, 1),                                 # sndPlay(pcm, byteLen): the device DMAs from it
   st(41, 0, 40, wr = true),                    # chanPair(req): rights and badges in, two handles out
   b(42, 1, 2), st(42, 3, 52, optional = true), # chanWrite(h, data, len, sendList): data read; list read
   b(43, 1, 2, wr = true), st(43, 3, 48, optional = true, wr = true),  # chanRead(h, buf, cap, info)

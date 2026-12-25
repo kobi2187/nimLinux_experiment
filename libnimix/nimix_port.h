@@ -14,6 +14,7 @@ _Static_assert(NIMIX_PORT_MSG == NIMIX_CONTRACT_MSG_BYTES, "the C and Nim messag
 #define NIMIX_PORT_INPUT   NIMIX_PortKind_pkInput
 #define NIMIX_PORT_DISPLAY NIMIX_PortKind_pkDisplay
 #define NIMIX_PORT_DISK    NIMIX_PortKind_pkDisk
+#define NIMIX_PORT_SOUND   NIMIX_PortKind_pkSound
 
 static inline unsigned nimix_le16(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
 static inline int32_t nimix_le32(const unsigned char *p) {

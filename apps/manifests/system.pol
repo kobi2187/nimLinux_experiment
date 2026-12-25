@@ -7,3 +7,4 @@ allow dispatcher
 allow serve-files
 allow serve-net
 allow disk
+allow sound

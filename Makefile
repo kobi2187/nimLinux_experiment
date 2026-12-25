@@ -132,7 +132,7 @@ nim-apps: $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) \
 # stubs in build/nimix_abi_stub.o and finds `appMain` by name, so the image must
 # keep its symbol table (no strip).
 PICOLIBC_INSTALL = build/picolibc/install
-C_APPS = libctest fputest gfxtest rldemo rlkeys rlmouse abifuzz rlbench chantest isotest syscbench spawntest keyclient keylog overlay stackbomb selfgrant leaker cdispclient disktest diskthief hoptest
+C_APPS = libctest fputest gfxtest rldemo rlkeys rlmouse abifuzz rlbench chantest isotest syscbench spawntest keyclient keylog overlay stackbomb selfgrant leaker cdispclient disktest diskthief soundtest soundthief hoptest
 CC_INC := $(shell gcc -print-file-name=include)
 LIBGCC := $(shell gcc -print-libgcc-file-name)
 C_FLAGS = -O2 -Wall -Wextra -fPIC -ffreestanding -fno-stack-protector -mno-red-zone \
@@ -448,7 +448,7 @@ define host_tests
 endef
 
 # The C headers of libnimix, on the host, under sanitizers. Not run by anything until 2026-12-24, although the headers said so.
-LIBNIMIX_TESTS = "clock clock_vectors.txt" "display port_vectors.txt" "disk port_vectors.txt" "input port_vectors.txt" "keymap key_vectors.txt" "pointer"
+LIBNIMIX_TESTS = "clock clock_vectors.txt" "display port_vectors.txt" "disk port_vectors.txt" "sound port_vectors.txt" "input port_vectors.txt" "keymap key_vectors.txt" "pointer"
 test-libnimix:
 	@mkdir -p build/libnimix-tests
 	@set -e; for t in $(LIBNIMIX_TESTS); do set -- $$t; \

@@ -404,7 +404,7 @@ proc cmdUnknown(buf: openArray[char], first, last: int) =
       return
   kprint("Unknown command: '")
   for j in first..last: defaultSerial.putChar(buf[j])
-  kprint("' (no such program, .elf or .wasm)\n")
+  kprint("' (no such program, .elf or .wasm, or the disk could not be read)\n")
 
 # ── Shell input helpers ────────────────────────────────────────────────────
 

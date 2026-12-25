@@ -27,13 +27,10 @@ proc stubFsWrite(path: cstring; buf: pointer; len: int): int {.nimcall.} = 0
 proc stubSleep(ticks: uint64) {.nimcall.} = discard
 proc stubYield() {.nimcall.} = discard
 proc stubSysInfo(buf: pointer; len: int): int {.nimcall.} = 0
-proc stubGrantRegion(slot: int; right: uint32): uint64 {.nimcall.} = 0
 proc stubUptimeSecs(): uint64 {.nimcall.} = 0
 proc stubWallClock(buf: pointer; len: int): int {.nimcall.} = 0
 proc stubMapAnon(size: int): pointer {.nimcall.} = nil
 proc stubFreeAnon(p: pointer; size: int) {.nimcall.} = discard
-proc stubSndPlay(pcm: pointer; byteLen: int): int {.nimcall.} = 0
-proc stubSndDrain(): int {.nimcall.} = 0
 
 proc fillStubVtable() =
   var v: abimod.NimixAbiVTable
@@ -53,13 +50,10 @@ proc fillStubVtable() =
   v.sleep          = stubSleep
   v.`yield`        = stubYield
   v.sysInfo        = stubSysInfo
-  v.grantRegion    = stubGrantRegion
   v.uptimeSecs     = stubUptimeSecs
   v.wallClock      = stubWallClock
   v.mapAnon        = stubMapAnon
   v.freeAnon       = stubFreeAnon
-  v.sndPlay        = stubSndPlay
-  v.sndDrain       = stubSndDrain
   v.bufCreate      = proc(size: int): int {.nimcall.} = 0
   v.bufMap         = proc(h: uint32): pointer {.nimcall.} = nil
   v.bufClose       = proc(h: uint32): int {.nimcall.} = 0
@@ -100,15 +94,12 @@ proc testEnumOrdinals() =
   assert ord(scSleep)          == 18
   assert ord(scYield)          == 19
   assert ord(scSysInfo)        == 20
-  assert ord(scGrantRegion)    == 21
   assert ord(scUptimeSecs)     == 22
   assert ord(scWallClock)      == 23
   assert ord(scMapAnon)        == 24
   assert ord(scFreeAnon)       == 25
-  assert ord(scSndPlay)        == 26
-  assert ord(scSndDrain)       == 27
   assert ord(scBufCreate)      == 30
-  for (sc, nr) in {scRetired4: 4, scRetired5: 5, scRetired12: 12, scRetired16: 16, scRetired17: 17, scRetired28: 28,
+  for (sc, nr) in {scRetired4: 4, scRetired5: 5, scRetired12: 12, scRetired16: 16, scRetired17: 17, scRetired21: 21, scRetired26: 26, scRetired27: 27, scRetired28: 28,
                    scRetired29: 29, scRetired35: 35, scRetired36: 36, scRetired37: 37, scRetired38: 38, scRetired39: 39,
                    scRetired40: 40}: assert ord(sc) == nr
   assert ord(scChanPair)       == 41
@@ -141,8 +132,6 @@ proc testTableMatchesVtable() =
   assert syscallTable[ord(scWallClock)]   == cast[uint64](stubWallClock)
   assert syscallTable[ord(scMapAnon)]     == cast[uint64](stubMapAnon)
   assert syscallTable[ord(scFreeAnon)]    == cast[uint64](stubFreeAnon)
-  assert syscallTable[ord(scSndPlay)]     == cast[uint64](stubSndPlay)
-  assert syscallTable[ord(scSndDrain)]    == cast[uint64](stubSndDrain)
   for sc in NimixSyscall:                        # a retired number must reach the proc that refuses, and only that one
     assert (syscallTable[ord(sc)] == cast[uint64](abimod.nimixAbi.retired)) == ($sc).startsWith("scRetired"), $sc
   echo "PASS: syscallTable pointers match vtable fields"

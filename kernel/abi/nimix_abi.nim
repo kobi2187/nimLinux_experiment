@@ -56,12 +56,6 @@ type
     sysInfo*: proc(buf: pointer; len: int): int {.nimcall.}
       ## Serialize system snapshot as YAML into buf. Returns bytes written.
 
-    # -- Capability: memory region ------------------------------------------------
-    grantRegion*: proc(slot: int; right: uint32): uint64 {.nimcall.}
-      ## Mint a memory capability for the calling task on region `slot`.
-      ## `right`: 4=capMemRead, 5=capMemWrite, 6=capMemGrant (CapRight enum values).
-      ## Returns the CapToken as uint64, or 0 on failure.
-
     # ── RTC / wall clock ──────────────────────────────────────────────────────
     uptimeSecs*:  proc(): uint64 {.nimcall.}
       ## Seconds elapsed since kernel boot (from PIT tick counter).
@@ -73,18 +67,6 @@ type
       ## Allocate `size` bytes from the app's region heap. nil on failure.
     freeAnon*:    proc(p: pointer; size: int) {.nimcall.}
       ## Release memory (no-op for bump allocator; region freed on exit).
-
-    # ── Audio: submit PCM for playback ────────────────────────────────────────
-    sndPlay*:     proc(pcm: pointer; byteLen: int): int {.nimcall.}
-      ## Enqueue a PCM buffer (S16LE stereo 44100 Hz) on the audio device.
-      ## `pcm` points into a region the caller owns; the kernel translates it to a
-      ## physical address and hands it to virtio-snd. Non-blocking: returns after
-      ## enqueue. Returns 0=ok, -1=device not ready, -2=tx ring full (drain+retry).
-      ## Data plane stays zero-copy — no PCM bytes cross an IPC channel.
-    sndDrain*:    proc(): int {.nimcall.}
-      ## Reclaim completed tx buffers and return the current in-flight count
-      ## (buffers submitted but not yet consumed). A streaming caller polls this
-      ## to apply backpressure: when sndPlay returns -2, drain then retry.
 
     # ── Buffers: bulk data by handle (ipc/buffers, docs/proposals/bulk_data.md)
     # Errors are -ord(BufError). A handle is a per-task value.

@@ -8,7 +8,7 @@
 ## compile error, and adding a message means adding it to the two lists at the bottom.
 ## Pure: no files, no hardware. tools/gen_contract.nim writes the files; tests/test_contract.nim checks them.
 import std/[strutils, typetraits]
-import port, input_port, display_port, disk_port
+import port, input_port, display_port, disk_port, sound_port
 import ../handles/channel
 
 # ── C type names ──────────────────────────────────────────────────────────────
@@ -76,6 +76,7 @@ proc generateHeader*(): string =
   result.add cEnum(KeyAction)
   result.add cEnum(DisplayOp)
   result.add cEnum(DiskOp)
+  result.add cEnum(SoundOp)
   result.add cStruct(LostWire)
   result.add cStruct(InputInfo)
   result.add cStruct(KeyWire)
@@ -89,6 +90,9 @@ proc generateHeader*(): string =
   result.add cStruct(PresentWire)
   result.add cStruct(DiskInfoWire)
   result.add cStruct(DiskIoWire)
+  result.add cStruct(SoundInfoWire)
+  result.add cStruct(SoundPlayWire)
+  result.add cStruct(SoundQueuedWire)
 
 # ── test vectors ──────────────────────────────────────────────────────────────
 
@@ -135,3 +139,8 @@ proc generateVectors*(): string =
   result.add "disk write 65535 1 65537 0 = " & hexOf(m) & "\n"
   m = diskRequest(koSettled)
   result.add "disk settled = " & hexOf(m) & "\n"
+  result.add "sound info = " & hexOf(soundRequest(soInfo)) & "\n"
+  m = soundRequest(soPlay); putPayload(m, SoundPlayWire(handle: 65537, offset: 8192, bytes: 4096))
+  result.add "sound play 65537 8192 4096 = " & hexOf(m) & "\n"
+  result.add "sound queued = " & hexOf(soundRequest(soQueued)) & "\n"
+  result.add "sound end = " & hexOf(soundRequest(soEnd)) & "\n"

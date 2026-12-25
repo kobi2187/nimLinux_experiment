@@ -30,6 +30,7 @@ type
     gnServeFiles   ## be the file server: the dispatcher's end of the files service
     gnServeNet     ## be the network server
     gnDisk         ## the raw disk, held by one program: as strong as access to every file (for the file server)
+    gnSound        ## the speaker, held by one program
 
   GrantSet* = set[GrantName]
 
@@ -40,7 +41,7 @@ type
 
 const
   MaxLine = 120
-  names: array[GrantName, string] = ["spawn", "dispatcher", "display", "input", "files", "net", "serve-files", "serve-net", "disk"]
+  names: array[GrantName, string] = ["spawn", "dispatcher", "display", "input", "files", "net", "serve-files", "serve-net", "disk", "sound"]
 
 func nameOf*(g: GrantName): string = names[g]
 

@@ -18,7 +18,6 @@ import task_cleanup
 import ../../arch/x86_64/cpu_primitives
 import ../../drivers/pit
 import ../../drivers/rtc
-import ../../drivers/virtio/virtio_snd
 import ../../kernel/cap/capability as cap
 import nimix_abi_proc
 import nimix_abi_fs
@@ -100,34 +99,7 @@ proc abiYield*() {.nimcall.} =
   ## Let others run until the next tick.
   waitForTick()
 
-# ── Audio ─────────────────────────────────────────────────────────────────────
-
-proc abiSndPlay*(pcm: pointer; byteLen: int): int {.nimcall.} =
-  ## Submit a PCM buffer to virtio-snd. virtioSndPlay translates the pointer to a
-  ## physical address internally, so we forward the region pointer as-is.
-  ## Distinguish device-not-ready (-1) from ring-full backpressure (-2) so the
-  ## streaming caller knows to drain and retry rather than give up.
-  if pcm == nil or byteLen <= 0: return -1
-  if virtioSndPlay(pcm, uint32(byteLen)): return 0
-  if virtioSndTxFull(): -2 else: -1
-
-proc abiSndDrain*(): int {.nimcall.} =
-  ## Reclaim completed tx buffers; return in-flight count (0 = ring idle).
-  discard virtioSndTxDrain()
-  int(virtioSndInFlight())
-
 # ── Timing ────────────────────────────────────────────────────────────────────
-
-proc abiGrantRegion*(slot: int; right: uint32): uint64 {.nimcall.} =
-  ## Mint a memory cap for the current task — only on its own region or one
-  ## it holds capMemGrant for (0 otherwise). Rights outside the enum: 0.
-  let t = addr procTable.tasks[procTable.current]
-  let pid = t.pid
-  if right > uint32(high(cap.CapRight)) or
-     not cap.capMayGrantRegion(pid, int(t.regionSlot), slot): return 0
-  let capRight = cap.CapRight(right)
-  let tok = cap.capGrantRegion(slot, pid, capRight)
-  uint64(tok)
 
 proc abiSleep*(ticks: uint64) {.nimcall.} =
   ## Sleep until `ticks` ticks have passed.

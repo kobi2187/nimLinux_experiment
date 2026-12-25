@@ -38,15 +38,15 @@ __attribute__((weak)) int  nimixRetired17(void) { STUB_PAD; return -1; }
 __attribute__((weak)) void nimixSleep(unsigned long long ticks) { STUB_PAD; (void)ticks; }
 __attribute__((weak)) void nimixYield(void) { STUB_PAD;}
 __attribute__((weak)) int  nimixSysInfo(void* buf, int len) { (void)buf; (void)len; return -1; }
-__attribute__((weak)) unsigned long long nimixGrantRegion(int slot, unsigned int right) { (void)slot; (void)right; return 0; }
+__attribute__((weak)) int  nimixRetired21(void) { STUB_PAD; return -1; }
 __attribute__((weak)) int nimixFsRead(const char* path, void* buf, int len) { (void)path; (void)buf; (void)len; return -1; }
 __attribute__((weak)) int nimixFsWrite(const char* path, const void* buf, int len) { (void)path; (void)buf; (void)len; return -1; }
 __attribute__((weak)) unsigned long long nimixUptimeSecs(void) { STUB_PAD; return 0; }
 __attribute__((weak)) int nimixWallClock(void* buf, int len) { (void)buf; (void)len; return -1; }
 __attribute__((weak)) void* nimixMapAnon(int size) { (void)size; return (void*)0; }
 __attribute__((weak)) void  nimixFreeAnon(void* p, int size) { (void)p; (void)size; }
-__attribute__((weak)) int  nimixSndPlay(const void* pcm, int len) { (void)pcm; (void)len; return -1; }
-__attribute__((weak)) int  nimixSndDrain(void) { STUB_PAD; return -1; }
+__attribute__((weak)) int  nimixRetired26(void) { STUB_PAD; return -1; }
+__attribute__((weak)) int  nimixRetired27(void) { STUB_PAD; return -1; }
 __attribute__((weak)) int  nimixRetired28(void) { STUB_PAD; return -1; }
 __attribute__((weak)) int  nimixRetired29(void) { STUB_PAD; return -1; }
 /* buffers (ipc/buffers): errors are -ord(BufError) */

@@ -39,6 +39,7 @@ import ../ports/kports
 import ../task_switch
 import ../display/display
 import ../disk/disk
+import ../sound/sound
 import ../../kernel/space/kspace
 import ../buffers/kbuffers
 import ../../fs/fatfs
@@ -252,6 +253,7 @@ proc initSyscallGate*() =
   kportInit()                                # device ports (ipc/ports): the input port's module and binding
   displayInit()                              # the display device module behind the display port
   diskInit(fsForget, fsReadWhole)                         # the disk device module behind the disk port
+  soundInit()                                # the speaker's device module behind the sound port
   userFaultKill   = abiKillFaultingTask
   userStackBounds = abiCurrentTaskBounds
   klog(llInfo, "[SERVICES] ✓ Syscall gate ready (ring 0<->3)")
