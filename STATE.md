@@ -1,6 +1,6 @@
 # STATE.md — Current Status
 
-Last updated: 2026-12-25, ROADMAP 8 to 12 done. Earlier states of this file are in git
+Last updated: 2026-12-25, ROADMAP 8 to 12 done, then the channel limit and the sound port. Earlier states of this file are in git
 history; this file holds the CURRENT state only.
 
 ## Repository facts (so no session rediscovers them)
@@ -18,7 +18,7 @@ history; this file holds the CURRENT state only.
 ## Awaiting human (decisions only the human can make; **unanswered means OPEN: nothing is built on a recommendation**)
 | asked | question | blocks | my recommendation (NOT a decision) |
 |-------|----------|--------|--------------------------------------|
-| 2026-12-24 | **When an app's permission file lists the folders it needs, who says yes?** A the user approves the list once, at first start; B the list is enough, nobody is asked | the prompt and store (ROADMAP 14) | A |
+| 2026-12-24 | **When an app's permission file lists the folders it needs, who says yes?** A the user approves the list once, at first start; B the list is enough, nobody is asked. **Answer 2026-12-25: "I don't know yet, continue on other fronts"** | the prompt and store (ROADMAP 14) | A |
 | 2026-12-24 | Do approvals also apply to the other grants (screen, keyboard, network), or do those stay as manifest + `system.pol`? The ruling answered a question about files | nothing yet; they stay as they are | undecided |
 | 2026-11-17 | **On a user switch, what happens to the first user's running programs**: A end them, B keep running sealed, C freeze, D (yours) save their state so they close but can resume | the session/login design; per-user budgets; the launcher's per-user token list; what a program must be able to save | undecided, left for you |
 | 2026-11-17 | **What proves who logs in** (nothing, a password, a device) and where a user's token set is stored | login; the user-token file format; where file approvals are saved (ROADMAP 14) | undecided; the foolish-user rule (a user's tokens never include the system's authority) holds either way |
@@ -48,7 +48,7 @@ history; this file holds the CURRENT state only.
 | 3 | dispatcher as the QoS/concurrency hub | **partial** (2026-12-01) | Stage 2 (K2) runs in ring 3 over handles and is attacked in QEMU (hostile server, cheating client); the new file server (`servers/files`) is its first real service, used by a test program only; C client header done; a service can be taken away from a running program (13) |
 | 4 | CPS coroutines for servers | **weak** | the actor primitive is tested but no server uses it since the Stage 2 dispatcher is a plain state machine; decide whether this goal still stands |
 | 5 | raylib graphics + audio | strong for direct rendering | pixel-exact on NimixOS; of the render server (V6) two parts exist: its command executor runs as a program (`nimrl`), and the window compositor is a tested library; no server yet; audio server not started |
-| 6 | capabilities as the only access control | **strong for input and display, weak for files** (2026-12-24) | programs, manifests and `system.pol` can no longer be written from ring 3 (stopgap, `self-grant` test), but every other file is open to every program; handles, rights, spawn, per-task spaces tested; keyboard/mouse (keylogger test) and the screen (overlay test) are capability-only; no program can send to a server by name or kill another one (2026-12-25). Still ambient: the remaining event topics, the file system calls; the shell holds every right |
+| 6 | capabilities as the only access control | **strong for input and display, weak for files** (2026-12-24) | programs, manifests and `system.pol` can no longer be written from ring 3 (stopgap, `self-grant` test), but every other file is open to every program; handles, rights, spawn, per-task spaces tested; keyboard/mouse (keylogger test) and the screen (overlay test) and the speaker (`sound-port` test) are capability-only; no program can send to a server by name or kill another one (2026-12-25). Still ambient: the remaining event topics, the file system calls; the shell holds every right |
 
 **2. Leaves I do on my own**: ROADMAP section 5, every row marked "yes", in the order given there.
 
@@ -69,11 +69,12 @@ history; this file holds the CURRENT state only.
 | f | **Sound through an audio server** (440 Hz tone via a session) | V10 (needs K3) | K3 |
 
 ## Next in order
-ROADMAP section 5: 1 to 6 and 8 to 13 are done; 14: the store library is done and each program has its own folders at the file server; the prompt and saving to disk wait for answers; then 7; 11 and 12 fill any wait for an answer.
+ROADMAP section 5: 1 to 6 and 8 to 13 are done; 14: the store library is done and each program has its own folders at the file server; the prompt and saving to disk wait for answers; then 7. Meanwhile: known bugs in BACKLOG, and the audio server (V10), which can now hold the sound port.
 
 ## Process log (AGENTS.md experiment; see AGENTS.md, last section)
 | session | rediscovered facts | pushes without gate | test-fault reds | human repeats | ORIENT lines | runtime-only bugs a static check could catch |
 |---------|-------------------|---------------------|-----------------|---------------|--------------|------|
+| 2026-12-25 (channel limit, sound port) | 0 | 0 | 1 | 0 | not counted | 0 |
 | 2026-12-25 (ROADMAP 11, 12) | 0 | 0 | 2 | 0 | not counted | 1 (a number overflow in the new compositor, found by reading; the type check stopped it loudly) |
 | 2026-12-25 (ROADMAP 10) | 0 | 0 | 1 | 0 | not counted | 0 |
 | 2026-12-25 (ROADMAP 9) | 0 | 0 | 1 | 0 | not counted | 1 |

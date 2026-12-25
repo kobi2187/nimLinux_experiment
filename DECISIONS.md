@@ -3051,3 +3051,35 @@ server, nothing in the kernel.
 **Checked:** `tests/test_compositor.nim` compares random layouts with a full repaint, pixel for pixel (it paints about an eighth of the pixels);
 15 planted bugs are all caught. Found by reading it again: a window at the far end of the number range made it stop with a range error; fixed, tested.
 **Not connected:** no program uses it until the render server exists.
+
+## 2026-12-25 — An app's permission list: still open
+
+**Asked (2026-12-24):** when an app's permission file lists the folders it needs, does the user approve the list once (A), or is the list
+enough (B)? **Human, 2026-12-25:** "I don't know yet, continue on other fronts". So neither is built; the prompt and saving approvals wait.
+
+## 2026-12-25 — Channels have an owner, and a limit
+
+**Problem:** one program could take all 64 message channels, and then no other program could start (the launcher needs one).
+**Rule (mine, `chMayCreate` in `ipc/handles/channel.nim`):** a channel counts for the program that created it. When that one ends, it counts for
+whoever keeps it alive, so letting helper programs create them does not get around the limit. A program may create one more only while it would
+own no more than stay free: alone it gets 32, a second one 16, and nobody gets the last. No number to tune per program.
+The kernel's own calls do not ask, because it must be able to start programs.
+**Limits:** many programs together can still leave very few free. Handles (256 per program) and kernel objects (1024 in all) are not divided this way.
+**Checked:** host tests, also random ones (every live channel counts for a live program). In QEMU two programs took 32 and 16 and the next one still got
+its six; without the check they take 64 and it gets none. **Memory:** 2 bytes per channel end.
+
+## 2026-12-25 — The speaker needs permission
+
+**Problem:** two system calls let every program play sound, and the device read the samples straight from the program's memory, even after
+the program had ended and the memory belonged to somebody else.
+**Now:** a sound port, built like the disk port: `grant sound` in the manifest, `allow sound` in `system.pol`, one holder at a time. The samples are
+copied into the driver's memory (84 KB of DMA pages, taken at boot from memory above 16 MB, nothing in the kernel image).
+System calls 26 and 27 are retired; nothing but the fuzz test used them.
+**Built, no survey:** a small piece in the shape the other ports have.
+**What a program must know:** the device can drop the very last block, so a sound ends with one block of silence.
+**The driver** gave up after 10 million loop turns and went on using the queue. It now waits 5 s, resets the device, and refuses sound until reboot.
+**Checked:** `sound-port` test: the thief gets nothing, also through the old calls; a holder that ends with a full queue leaves an empty one;
+the recording is the whole tone although the program scribbles over its buffer after each play. Without the copy, and without
+the clean-up, the test fails. Two kernels with a device made deaf on purpose, at boot and later: sound goes off, the rest runs on.
+**Also retired:** system call 21 (`grantRegion`), whose tokens nothing accepted. `capGrantRegion` in `kernel/cap/capability.nim` now has only tests as callers.
+**Removed:** `tests/test_shell.nim`, which no target built and which did not link. The shell's command parsing is tested in QEMU only.

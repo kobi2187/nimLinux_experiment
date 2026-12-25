@@ -82,20 +82,19 @@ bridge (direct and remote); the pointer and keymap helpers; the handle table and
 ### Known bugs
 - FIXED 2026-12-24: a program could write its own manifest and `system.pol` (stopgap `fs/protected_names.nim`; QEMU `self-grant`). Still open
   until V2: every ring-3 program can read every file and write every ordinary one.
-- FIXED 2026-12-24: one virtio-blk timeout broke the disk until reboot (5 s deadline, then a device reset; QEMU `slow-disk`). Left: the
-  shell reports a failed read as "no such program", and a stuck disk is waited for by spinning.
+- FIXED 2026-12-24: one virtio-blk timeout broke the disk until reboot (5 s deadline, then a device reset; QEMU `slow-disk`). Left: a
+  stuck disk is waited for by spinning.
 - FIXED 2026-12-24: a killed program's handles, channels and buffers were never released, and the next program in its slot would have
   inherited them (`abiProcKillPid` killed before cleaning up; QEMU `leaks`).
 - FIXED 2026-12-24: closing a channel end with `hsClose` leaked the channel (failed starts, `dispatchtest`). Kernel code uses `chClose`.
 - FIXED 2026-12-24: the `khGrant: first handle is not the bootstrap value` warning was a false alarm on every later grant.
-- OPEN: any program can kill any other, the shell included: the call takes a pid and checks nothing (read in the code, not tried).
-  It should need a process handle; do it with ROADMAP 8.
-- OPEN (S6, charging): a running program can take all 64 channels; they are released only when it ends. Needs a per-program limit.
+- FIXED 2026-12-25 (ROADMAP 8): any program could kill any other. The call is gone; `kill <pid>` is a shell command.
+- FIXED 2026-12-25: a running program could take all 64 channels. A program may now create one more only while it would own no more than stay free (test `channel-hog`).
 
 - FIXED 2026-12-24: a ghost interrupt on line 15 blocked every device interrupt until reboot; virtio-gpu read answers one behind after a
   timeout; screen and serial output could differ (DECISIONS 2026-12-24).
-- OPEN: virtio-snd has the same bug (`drivers/virtio/virtio_snd.nim:146`: gives up after 10 million loops, then goes on using the queue).
-  Use `virtio_wait.nim` and reset on timeout. virtio-net has no such loop.
+- FIXED 2026-12-25: virtio-snd had the same bug. It waits 5 s, then resets the device and refuses sound until reboot. Tried by hand (a kernel that does not tell the device about its commands), no automatic test.
+  virtio-net has no such loop.
 - OPEN: the GPU's timeout path is untested; the display stays off until reboot instead of being set up again.
 
 ### Counts

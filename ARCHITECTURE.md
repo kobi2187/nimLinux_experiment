@@ -53,6 +53,7 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | raylib platform | `tools/raylib_nimix.py` (generated `build/raylib-nimix/`), `apps/c/rldemo` | BUILT | PLATFORM_NIMIX: raylib's memory platform + the display ABI; whole-frame present (damage = V5d); input = V5c |
 | Display ABI | `kernel/display/` (`display.nim`, `display_checks.nim`), syscalls 37-40 (v2: modes), `kernel/abi/nimix_abi.h` | BUILT | a program presents a rect of an owned buffer onto the scanout; implicit ownership; the kernel is still the only GPU toucher (device capabilities R0/R2 will move it) |
 | Disk port | `ipc/ports/disk_port.nim`, `kernel/disk/disk.nim`, `libnimix/nimix_disk.h` | BUILT | raw sectors for the one program granted `disk`, through a buffer it owns, at most 16 per request. One user at a time: while it is held the kernel's FAT code is refused, except to read a program or manifest in order to start it; afterwards it reads the disk afresh |
+| Sound port | `ipc/ports/sound_port.nim`, `kernel/sound/sound.nim`, `libnimix/nimix_sound.h` | BUILT | the speaker, for the one program granted `sound`: blocks of up to 4 KB out of a buffer it owns, copied into the driver's memory. What the holder had queued is dropped when it lets go. The audio server (V10) will be the holder |
 | libnimix | `libnimix/` (README), `apps/c/` | BUILT | the OS layer under picolibc: C programs run on NimixOS; files are the interim whole-file ABI (V2c: fs_server) |
 | picolibc | `vendor/picolibc` (pinned 1.8.12), `tools/picolibc_build.sh` | BUILT (host-verified) | libc + libm for server/app ELFs; the OS layer under it (V2b `libnimix`) is PLANNED |
 | ABI stubs | `kernel/abi/nimix_abi_weak.c` (patchable syscall stubs), `nimix_abi_stub.c` (+ Nim's mini-libc) | BUILT | split so C programs link only the ABI half |
@@ -109,7 +110,7 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | Actor (CPS) | `runtime/actor.nim` | BUILT | suspend/recv/deliver — idiomatic cps park; body = `while true: suspend(); handle(recv())`; dispatcher's concurrency unit |
 | Event server | `kernel/event_server.nim` | BUILT | pub/sub, nimixEventSubscribe/Poll |
 | **Buffers (bulk data)** | `ipc/buffers.nim` (frozen API, stub) + `ipc/buffers/` (impl: `state`, `arena`, `ring` BUILT) | **SPAWNED** → `subprojects/buffers/` (B1–B4 done) | `bufCreate/Map/Unmap/Seal/Return/Close`, `msgSend/msgRecv` with ≤4 out-of-band handles (`tmMove/tmLend/tmShare/tmTransit`), `bufRefCheck`, session rings `ringCreate/Push/Submit/Pop` (256 B slots: ≤240 B inline or a 12 B `BufRef`), `budgetAvailable`, per-model `BufEnforcer` hook. Spec: docs/proposals/bulk_data.md (FROZEN) |
-| Region caps (legacy) | `kernel/cap/capability.nim` + `mm/region_allocator.nim` | BUILT, to be replaced | owner ref + last-reference release; `capMayGrantRegion`. App *images* keep regions; the data plane moves to buffers |
+| Region caps (legacy) | `kernel/cap/capability.nim` + `mm/region_allocator.nim` | BUILT, to be replaced | owner ref + last-reference release; no program can ask for one (syscall 21 retired). App *images* keep regions; the data plane moves to buffers |
 
 ### Drivers
 
@@ -377,3 +378,4 @@ monolithic model may still link a server in.
 | 2026-12-25 | Named channels and the kill call removed: syscalls 4, 5, 12, 16, 17, 28, 29, 35, 36 retired. `ipc/server_chan`, `ipc/sip_chan`, `kernel/ipc/msgpack_chan`, `servers/fs`, `servers/ping` are gone; WASM programs reach no server | DECISIONS.md, No sending by name |
 | 2026-12-25 | Task switching moved from `drivers/pit.nim` to `kernel/task_switch.nim`, and happens on a wake or a block, not only at a tick | DECISIONS.md, A woken program runs at once |
 | 2026-12-25 | Syscall 55 `nimixWaitUntil`; the local APIC is switched on, for its timer only | DECISIONS.md, Sleeping until a moment |
+| 2026-12-25 | New sound port, manifest name `sound`; syscalls 21, 26, 27 retired. Every channel counts for one program, with a limit | DECISIONS.md, Channels have an owner; The speaker needs permission |
