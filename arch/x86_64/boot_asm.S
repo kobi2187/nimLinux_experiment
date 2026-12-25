@@ -270,7 +270,7 @@ isr_common_stub:
     call nimInterruptDispatch
 
     /* isr_restore: the exit path. A freshly spawned ring-3 task's kstack starts
-     * with this address so the first preemptiveSwitch `ret` lands here, exactly
+     * with this address so the first contextSwitch `ret` lands here, exactly
      * like a preempted task returning out of the PIT handler. */
 .global isr_restore
 isr_restore:
@@ -317,17 +317,20 @@ ISR_NOERR 36; ISR_NOERR 37; ISR_NOERR 38; ISR_NOERR 39
 ISR_NOERR 40; ISR_NOERR 41; ISR_NOERR 42; ISR_NOERR 43
 ISR_NOERR 44; ISR_NOERR 45; ISR_NOERR 46; ISR_NOERR 47
 
-/* contextSwitch — cooperative kernel-to-kernel switch.
- * Used when a task voluntarily yields (abiSleep, abiYield).
- * Saves callee-saved regs + RSP, loads new task's RSP and pops its regs.
+/* 48: a task inside the kernel gives the CPU away (kernel/task_switch.nim) */
+ISR_NOERR 48
+
+/* contextSwitch — the one task switch (kernel/task_switch.nim), called inside the interrupt frame of the outgoing
+ * task. Saves the registers a C function must preserve, and RSP; loads those of the incoming task. The return
+ * is on the incoming task's stack, in its own interrupt frame: isr_common_stub then resumes it.
  *
  * C/Nim ABI: contextSwitch(oldRsp: ptr uint64, newRsp: uint64)
  *   RDI = pointer where current RSP is saved
  *   RSI = new task's saved RSP to load
  *
- * Frame on each task's kstack (low addr first, rsp points at r15):
- *   [rsp+0]  r15  [rsp+8]  r14  [rsp+16] r13  [rsp+24] r12
- *   [rsp+32] rbx  [rsp+40] rbp  [rsp+48] return-address
+ * Saved on the task's kstack (process_table.nim builds the same for a new task):
+ *   [rsp+0]  rbp  [rsp+8]  rbx  [rsp+16] r12  [rsp+24] r13
+ *   [rsp+32] r14  [rsp+40] r15  [rsp+48] return address
  */
 .global contextSwitch
 contextSwitch:
@@ -338,26 +341,6 @@ contextSwitch:
     pop  %rbp; pop  %rbx
     pop  %r12; pop  %r13; pop  %r14; pop  %r15
     ret                        /* jumps to saved return address on new stack */
-
-/* preemptiveSwitch — switch tasks from inside an IRQ handler.
- * The CPU has already pushed an iretq frame for the interrupted task.
- * We save the interrupted task's RSP (which points at the iretq frame),
- * load the new task's RSP, then return — iretq in isr_common_stub
- * will resume the new task instead of the interrupted one.
- *
- * C/Nim ABI: preemptiveSwitch(oldRsp: ptr uint64, newRsp: uint64)
- *   RDI = pointer where interrupted task's RSP is saved
- *   RSI = new task's RSP (its iretq frame or cooperative kstack frame)
- *
- * NOTE: caller (pitIrqHandler) is inside isr_common_stub with all GPRs
- * saved on stack.  We just swap RSP here; isr_common_stub's pop sequence
- * and iretq will then restore the NEW task's registers and resume it.
- */
-.global preemptiveSwitch
-preemptiveSwitch:
-    mov  %rsp, (%rdi)          /* save current (interrupted) task's RSP */
-    mov  %rsi, %rsp            /* switch to new task's saved RSP */
-    ret                        /* back into isr_common_stub of new task */
 
 /* fxSave / fxRestore — save/restore x87 + SSE state (512 bytes, 16-byte aligned).
  * fxSave(dst: pointer)   — saves to *dst

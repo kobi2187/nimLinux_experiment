@@ -36,6 +36,7 @@ import ../../kernel/abi/task_cleanup
 import ../../kernel/abi/user_args_gate
 import ../../kernel/handles/khandles
 import ../ports/kports
+import ../task_switch
 import ../display/display
 import ../disk/disk
 import ../../kernel/space/kspace
@@ -95,7 +96,7 @@ proc initTimers*() =
   if tscReady():
     if publishTimePage(tscClock()): klog(llInfo, "[TSC] ✓ time page published (apps read the clock without a syscall)")
     else: klog(llWarn, "[TSC] no time page window; apps use the coarse clock")
-  pitRegisterHandler()
+  taskSwitchInit()
   picUnmask(0)
   klog(llInfo, "[SERVICES] ✓ PIT: 100 Hz, IRQ0 wired")
 
@@ -242,6 +243,7 @@ proc initSyscallGate*() =
   ## Wire ring-0 <-> ring-3 syscall dispatch, and the user-fault policy that
   ## comes with ring 3: a CPU fault in a user task kills that task (like exit)
   ## instead of halting the machine — kernel state is intact.
+  syscallDone = switchAfterSyscall               # a program woken by a call runs at the end of that call
   syscallArgsCheck = kernelUserArgsOk            # ring-3 pointer arguments must stay in the caller's memory
   syscallGateInit()
   ksInit()                                   # per-task address spaces (mm/addr_space) before any ring-3 task

@@ -293,6 +293,7 @@ USER_FAULTS = [
     # (fault.elf arg, serial evidence, proc the symbolizer must name)
     ("",   "CPU EXCEPTION 14 (Page Fault) in USER mode", "nullWrite"),
     ("ud", "CPU EXCEPTION 6 (Invalid Opcode) in USER mode", "invalidOpcode"),
+    ("int", "CPU EXCEPTION 13 (General Protection Fault) in USER mode", "kernelInterrupt"),
 ]
 
 
@@ -987,6 +988,42 @@ def test_isolation(tmp, iso, bios) -> list:
     return results
 
 
+def test_wake(tmp, iso, bios) -> list:
+    """A woken program runs at once. `hoptest` sends 1000 requests to another program while two more compute without
+    a pause; the kernel counts the ticks between each wake and the woken program running. Then the same for a wake
+    that comes from a device: real key presses for a program that waits on the keyboard, beside a busy one."""
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk", "input"))
+    results = []
+
+    try:
+        mark = len(g.out)
+        g.type("hoptest")
+        done = g.wait("hoptest: ok", 90, mark)
+        text = g.text(mark)
+        assert done, "a woken program waited, or hoptest did not finish: " + text[-600:]
+        line = re.search(r"hoptest: (\d+ round trips.*)", text).group(1).strip()
+        end = time.time() + 30
+        while g.text(mark).count("hoptest: spinner got") < 2 and time.time() < end: time.sleep(0.2)
+        got = [int(n) for n in re.findall(r"spinner got (\d+) rounds", g.text(mark))]
+        assert len(got) == 2 and min(got) > 0, f"a busy program was starved: {got}"
+        results.append(("wake", True, line))
+        mark = len(g.out)
+        g.type("hoptest keys")
+        assert g.wait("hoptest: press", 30, mark), g.text(mark)[-600:]
+        for i in range(1, 11):
+            g.qmp.send_key("a")
+            assert g.wait(f"hoptest: key {i}", 15, mark), g.text(mark)[-600:]
+            time.sleep(0.1)                    # it must be waiting again, not catching up
+        done = g.wait("hoptest: keys ok", 20, mark)
+        assert done, "a program woken by a key press waited: " + g.text(mark)[-600:]
+        results.append(("wake-device", True, re.search(r"hoptest: (10 keys.*)", g.text(mark)).group(1).strip()))
+    except Exception as e:                     # noqa: BLE001
+        results.append(("wake", False, str(e)))
+    finally:
+        g.close()
+    return results
+
+
 def test_keyboard_isolation(tmp, iso, bios) -> list:
     """K3: who sees the keyboard? A keylogger with no grant tries every way to read keys (an input port among
     its handles, guessed handle values, the old global `input` topic) while a legitimate client, granted the
@@ -1290,6 +1327,7 @@ def main():
             results += test_slow_disk(tmp, a.iso, a.bios)
             results += test_leaks(tmp, a.iso, a.bios)
             results += test_dispatcher(tmp, a.iso, a.bios)
+            results += test_wake(tmp, a.iso, a.bios)
             results += test_keyboard_isolation(tmp, a.iso, a.bios)
             results += test_display_isolation(tmp, a.iso, a.bios)
             results += test_disk_port(tmp, a.iso, a.bios)

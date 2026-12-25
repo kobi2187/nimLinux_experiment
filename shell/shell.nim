@@ -25,6 +25,7 @@ import ../arch/x86_64/syscall_gate
 import ../mm/region_allocator
 import ../mm/sip_heap
 import ../kernel/process_table
+import ../kernel/task_switch
 import ../core/ptr_helpers
 import ../drivers/pci/pci_device
 import ../drivers/virtio/virtio_net
@@ -458,7 +459,7 @@ proc cmdChantest() =
     while pitTicks() < deadline:
       let r = chRead(gHs, gCh, me, h, msg, len, badge, got, nGot)
       if r != crEmpty: return r
-      sti(); hlt()
+      waitForTick()
     crEmpty
   proc asStr(m: array[300, byte]; len: int): string =
     for i in 0 ..< len: result.add char(m[i])
@@ -472,7 +473,7 @@ proc cmdChantest() =
   proc sleepTicks(n: uint64) =
     let until = pitTicks() + n
     while pitTicks() < until:
-      sti(); hlt()
+      waitForTick()
   sleepTicks(100)                       # the child is blocked in its wait for about a second
   if chWrite(gHs, gCh, me, hA, bytesOf("hello")) != crOk: fail("write hello")
   if pollRead(hA, m, len, badge, got, nGot) != crOk or asStr(m, len) != "ping": fail("read ping")
@@ -552,7 +553,7 @@ proc cmdChantest() =
       while pitTicks() < waitUntil:
         rr = chReadEx(gHs, gCh, me, hA, m, len, badge, got, nGot, gotF, nGotF)
         if rr != crEmpty: break
-        sti(); hlt()
+        waitForTick()
       if rr != crOk or asStr(m, len) != "move" or nGotF != 1 or gotF[0].kind != 1:
         fail("read the moved buffer: result " & $ord(rr) & ", message '" & asStr(m, len) & "', buffers " & $nGotF)
       elif not kbufReadable(gotF[0].h, base, size): fail("the moved buffer is not ours to read")
@@ -573,7 +574,7 @@ proc cmdChantest() =
   # the child exits: its bootstrap handle goes with it, so we must see the peer close
   let deadline = pitTicks() + 600
   while not chPeerClosed(gHs, gCh, me, hA) and pitTicks() < deadline:
-    sti(); hlt()
+    waitForTick()
   if not chPeerClosed(gHs, gCh, me, hA): fail("no peer-closed after the child exited")
   else: kprint("chan-kernel: peer closed after exit ok\n")
   discard chClose(gHs, gCh, me, hA)
@@ -585,7 +586,7 @@ proc waitTaskGone(slot: int; pid: uint32; maxTicks: uint64): bool =
   let until = pitTicks() + maxTicks
   while pitTicks() < until:
     if not procTable.tasks[slot].used or procTable.tasks[slot].pid != pid: return true
-    sti(); hlt()
+    waitForTick()
   false
 
 proc launchProgram(name: cstring; args: cstring): tuple[slot: int, pid: uint32, region: int] =
@@ -623,7 +624,7 @@ proc cmdIsotest() =
   # wait for the victim to plant its secret (read from the kernel's own tables)
   var until = pitTicks() + 500
   while secret[] != Magic and pitTicks() < until:
-    sti(); hlt()
+    waitForTick()
   if secret[] != Magic: fail("the victim never planted its secret"); return
   kprint("isotest-kernel: victim alive, region at 0x"); kprint(hex(vbase)); kprint("\n")
 
@@ -677,7 +678,7 @@ proc cmdKeytest() =
   let c2 = launchProgram("keyclient.elf", "")          # the port is held by c1 now: this one is not given it
   if kportConsoleHolds(pkInput, me): fail("the console still holds the port after the launcher moved it")
   let settle = pitTicks() + 100                        # let the programs reach their read loops
-  while pitTicks() < settle: sti(); hlt()
+  while pitTicks() < settle: waitForTick()
   kportInject(EvKey, 30, 1); kportInject(EvKey, 30, 0)                        # a key, down and up
   kportInject(EvRel, 0, 5); kportInject(EvRel, 1, -2); kportInject(EvSyn, 0, 0)   # a mouse move
   kportInject(EvRel, 8, 1); kportInject(EvSyn, 0, 0)                          # a wheel click
@@ -715,7 +716,7 @@ proc cmdDispatchtest() =
   let rogue = launchProgram("disprogue.elf", "")
   if srv.slot < 0 or rogue.slot < 0: fail("the servers did not start")
   let settle = pitTicks() + 50
-  while pitTicks() < settle: sti(); hlt()
+  while pitTicks() < settle: waitForTick()
   # the C client first: the Nim client stops the file server when it is done
   let ccl = launchProgram("cdispclient.elf", "")
   if ccl.slot < 0: fail("the C client did not start")
@@ -749,7 +750,7 @@ proc cmdFiletest(step: FiletestStep) =
   proc dir(s: string): FilePath = doAssert parsePath(s, result), s
   proc pause(ticks: uint64) =
     let until = pitTicks() + ticks
-    while pitTicks() < until: sti(); hlt()
+    while pitTicks() < until: waitForTick()
   if step == ftStart:
     if gFiletest.reg != NoHandle: fail("already running"); return
     var regGiven: Handle
@@ -763,7 +764,7 @@ proc cmdFiletest(step: FiletestStep) =
     gFiletest.client = launchProgram("filesclient.elf", "")
     gFiletest.rogue = launchProgram("filesclient.elf", "rogue")
     let settle = pitTicks() + 50                      # the client asks once while there is no server
-    while pitTicks() < settle: sti(); hlt()
+    while pitTicks() < settle: waitForTick()
     gFiletest.server = launchProgram("files_server.elf", "")
     for p in [gFiletest.disp, gFiletest.client, gFiletest.rogue, gFiletest.server]:
       if p.slot < 0: fail("a program did not start")
@@ -775,7 +776,7 @@ proc cmdFiletest(step: FiletestStep) =
     let dodges = launchProgram("filesclient.elf", "dodges")
     if loses.slot < 0 or dodges.slot < 0: fail("a program did not start"); return
     let working = pitTicks() + 100                    # let it work for a second
-    while pitTicks() < working: sti(); hlt()
+    while pitTicks() < working: waitForTick()
     if khRevoke(me, 0xFFFFFF'u32, skFiles): fail("revoked from a program that does not exist")
     if not khRevoke(me, loses.pid, skFiles): fail("the dispatcher was not told")
     if not waitTaskGone(loses.slot, loses.pid, 1500): fail("the program that loses its access did not finish")
@@ -830,10 +831,10 @@ proc cmdLeaktest() =
         inc bad; kprint("leaktest-kernel: FAIL leaker did not start\n"); break
       if how[0] == 'h':
         let until = pitTicks() + 500
-        while usageNow()[rsChannels] < before[rsChannels] + LeakerChannels and pitTicks() < until: sti(); hlt()
+        while usageNow()[rsChannels] < before[rsChannels] + LeakerChannels and pitTicks() < until: waitForTick()
         if usageNow()[rsChannels] < before[rsChannels] + LeakerChannels:
           inc bad; kprint("leaktest-kernel: FAIL leaker never got ready\n")
-        for _ in 1 .. 3: (sti(); hlt())  # it is asleep now, holding everything
+        for _ in 1 .. 3: waitForTick()  # it is asleep now, holding everything
         if procKillPid(p.pid) != 0:
           inc bad; kprint("leaktest-kernel: FAIL leaker was not there to kill\n")
       elif not waitTaskGone(p.slot, p.pid, 1000):

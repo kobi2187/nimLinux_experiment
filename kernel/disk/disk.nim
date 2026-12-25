@@ -21,6 +21,7 @@ import ../../ipc/ports/disk_port
 import ../../core/log
 import ../../drivers/pit
 import ../../arch/x86_64/cpu_primitives
+import ../task_switch
 
 static: doAssert DiskSectorBytes == BlkSectorSize
 
@@ -76,7 +77,7 @@ proc diskSettled*(): bool {.nimcall.} =
     if pitTicks() >= until:
       klog(llWarn, "disk: its holder is in the middle of a change; the program is not started")
       return false
-    sti(); hlt(); cli()
+    waitForTick()
   true
 
 proc diskReadProgram*(path: cstring; buf: ptr byte; cap: int): int {.nimcall.} =

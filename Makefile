@@ -132,7 +132,7 @@ nim-apps: $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) \
 # stubs in build/nimix_abi_stub.o and finds `appMain` by name, so the image must
 # keep its symbol table (no strip).
 PICOLIBC_INSTALL = build/picolibc/install
-C_APPS = libctest fputest gfxtest rldemo rlkeys rlmouse abifuzz rlbench chantest isotest syscbench spawntest keyclient keylog overlay stackbomb selfgrant leaker cdispclient disktest diskthief
+C_APPS = libctest fputest gfxtest rldemo rlkeys rlmouse abifuzz rlbench chantest isotest syscbench spawntest keyclient keylog overlay stackbomb selfgrant leaker cdispclient disktest diskthief hoptest
 CC_INC := $(shell gcc -print-file-name=include)
 LIBGCC := $(shell gcc -print-libgcc-file-name)
 C_FLAGS = -O2 -Wall -Wextra -fPIC -ffreestanding -fno-stack-protector -mno-red-zone \
@@ -406,7 +406,8 @@ HOST_TESTS = \
 HOST_TESTS_TESTING = \
   tests/test_osalloc.nim \
   tests/test_fd_table.nim \
-  tests/test_sleep.nim
+  tests/test_sleep.nim \
+  tests/test_sched_order.nim
 HOST_TESTS_NOHW = \
   tests/test_fatfs_write.nim \
   tests/test_virtio_pci.nim \

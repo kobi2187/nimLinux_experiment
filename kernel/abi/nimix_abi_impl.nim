@@ -10,6 +10,7 @@ import ../../core/ptr_helpers
 import ../../kernel/event_server
 import ../../kernel/traits/event
 import ../../kernel/process_table
+import ../../kernel/task_switch
 import ../../mm/sip_heap
 import ../../mm/region_allocator
 import ../../mm/user_window
@@ -31,15 +32,6 @@ export nimix_abi_sysinfo
 
 proc currentSlot(): int {.inline.} = procTable.current
 
-proc waitForTick() =
-  ## Give the CPU away until the next PIT tick. Syscalls enter with IF=0
-  ## (SFMASK), so a plain spin can never be preempted; enable interrupts, halt,
-  ## and let pitIrqHandler perform the switch — the one switch path that saves
-  ## and restores a full context. Masked again before returning to sysretq.
-  sti()
-  hlt()
-  cli()
-
 proc releaseCurrentTask() =
   ## Release everything the current task owns (region, channels, events).
   let t = addr procTable.tasks[currentSlot()]
@@ -57,8 +49,7 @@ proc abiExit*(code: int) {.nimcall, noreturn.} =
   klogInt(llInfo, "app exit code: ", int64(code))
   releaseCurrentTask()
   discard procKill(currentSlot())
-  # The dead task is out of every ring; the next tick switches away for good.
-  while true: waitForTick()
+  endForGood()
 
 # ── Faults in user tasks ──────────────────────────────────────────────────────
 # Installed as kern/interrupts.userFaultKill/userStackBounds by initSyscallGate.
@@ -77,7 +68,7 @@ proc abiKillFaultingTask*() {.nimcall.} =
   defaultSerial.putString(") — system continues (symbolize: tools/symbolize.py --app) ===\n")
   releaseCurrentTask()
   discard procKill(currentSlot())
-  while true: waitForTick()
+  endForGood()
 
 proc abiCurrentTaskBounds*(): tuple[lo, hi: uint64] {.nimcall.} =
   ## The faulting task's own region: the only memory its frames may live in.
@@ -106,7 +97,7 @@ proc abiEventPoll*(token: uint32; buf: pointer; bufLen: int): int {.nimcall.} =
 # ── Scheduler ─────────────────────────────────────────────────────────────────
 
 proc abiYield*() {.nimcall.} =
-  ## Yield the rest of this quantum (round-robin picks the next ready task).
+  ## Let others run until the next tick.
   waitForTick()
 
 # ── Audio ─────────────────────────────────────────────────────────────────────
@@ -139,12 +130,11 @@ proc abiGrantRegion*(slot: int; right: uint32): uint64 {.nimcall.} =
   uint64(tok)
 
 proc abiSleep*(ticks: uint64) {.nimcall.} =
-  ## Cooperative sleep: spin-wait until ticks have elapsed.
+  ## Sleep until `ticks` ticks have passed.
   let target = pitTicks() + ticks
   let me = int(procTable.current)
   procSleepUntil(me, target)
-  while procTable.tasks[me].state == ptsBlocked:
-    waitForTick()
+  blockUntilWoken(me)
 
 # ── RTC / wall clock ──────────────────────────────────────────────────────────
 

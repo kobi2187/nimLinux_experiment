@@ -14,6 +14,7 @@ import ../../servers/files/[file_path, approvals, program_rules]
 import ../handles/khandles
 import ../process_table
 import ../../arch/x86_64/cpu_primitives
+import ../task_switch
 import ../../drivers/pit
 import ../../core/log
 export approvals, file_path.Need, file_path.parsePath, file_path.FilePath
@@ -41,7 +42,7 @@ proc tell(me: int; msg: openArray[byte]) =
       if r != crPeerClosed: klog(llError, "file access: the file server does not take its rules; it is stopped")
       faHangUp(me)
     else:
-      sti(); hlt()
+      waitForTick()
 
 proc tellFolder(me: int; who: uint32; folder: FilePath; allows: set[Need]) =
   var buf: array[RuleMsgBytes, byte]

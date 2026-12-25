@@ -27,8 +27,14 @@ const
   KStackSize*  = 16384   ## 4 KB overflowed: abiProcList's frame alone is >4 KB
   KStackCanary = 0x57AC_C0DE_DEAD_BEEF'u64   ## at kstack[0]: overwritten ⇒ overflow
   TaskNameLen* = 32
+  SavedRegs    = 6        ## what contextSwitch (boot_asm.S) saves below the return address: rbp rbx r12-r15
 
 type
+  TaskAhead* = enum
+    taNo           ## it waits for its turn
+    taInterrupted  ## a woken task took the CPU from it in the middle of its turn
+    taWoken        ## what it waited for has happened
+
   TaskClass* = enum
     tcRealtime = 0  ## kernel/IRQ tasks — always scheduled first
     tcServer   = 1  ## OS servers — scheduled second
@@ -63,6 +69,9 @@ type
     birthTick*:  uint64         ## pitTicks() at spawn
     cpuTicks*:   uint64         ## quanta consumed
     switches*:   uint64         ## times this task was scheduled
+    ahead*:      TaskAhead      ## may run before its turn in the ring (see "Who runs next")
+    aheadSeq*:   uint64         ## when it got that: a serial number
+    wokenAt*:    uint64         ## pitTicks() when it was woken (ahead = taWoken)
     wakeAt*:     uint64         ## pitTicks() value at which to wake (0 = not sleeping)
     cr3*:        uint64         ## root of this task's own page tables (mm/addr_space); 0 = the kernel's
 
@@ -77,7 +86,7 @@ type
 
     # ── Kernel stack (per-task, for context switching) ─────────────────────
     kstack* {.align(16).}: array[KStackSize, byte]  ## per-task kernel stack (syscalls, IRQs); aligned: canary + rsp0
-    rsp*:        uint64              ## saved RSP (set by contextSwitch/preemptiveSwitch)
+    rsp*:        uint64              ## saved RSP (set by contextSwitch)
 
     # ── FPU/SSE state (512 bytes, must be 16-byte aligned for fxsave64) ────
     fpuState* {.align(16).}: array[512, byte]  ## fxSave/fxRestore: MUST be 16-aligned (#GP)
@@ -88,6 +97,8 @@ type
     totalSwitches*: uint64
     idleTicks*:     uint64             ## quanta where no task was ready
     uptimeTicks*:   uint64             ## total scheduler invocations
+    wokenRuns*:     uint64             ## times a woken task got the CPU
+    wokenLate*:     uint64             ## ticks those tasks waited between the wake and running, added up
 
   ProcessTable* = object
     tasks*:     array[MaxTasks, Task]
@@ -95,6 +106,9 @@ type
     current*:   int16             ## currently running slot, -1=idle
     nextPid*:   uint32
     taskCount*: int
+    woke*:      bool              ## a task may have been woken since the last look (procPickWoken clears it)
+    midTick*:   bool              ## the current task got its turn between two ticks, so not yet a full one
+    aheadSeq*:  uint64
     stats*:     SchedulerStats
 
 # ── Global instance ───────────────────────────────────────────────────────────
@@ -222,25 +236,13 @@ proc procSpawn*(name: cstring; entry: TaskProc;
       t.ipcCap     = NullCap
       t.wakeAt     = 0
       t.cr3        = 0          # kernel tasks run on the kernel's tables
-      # Build initial stack frame so contextSwitch can switch TO this task.
-      # contextSwitch pops r15,r14,r13,r12,rbx,rbp then does ret.
-      # We push: entry address (ret target) + 6 zero callee-saved regs.
+      # The frame contextSwitch expects: six saved registers (zero), then the return address: the entry.
       # Stack grows down; kstackTop(i) is the 16-byte aligned top.
-      # Build initial stack frame so contextSwitch can switch TO this task.
-      # contextSwitch does: pop r15,r14,r13,r12,rbx,rbp; ret
-      # Frame layout (low addr = rsp, high addr = top):
-      #   [rsp+0]  r15  [rsp+8]  r14  [rsp+16] r13  [rsp+24] r12
-      #   [rsp+32] rbx  [rsp+40] rbp  [rsp+48] entry (ret target)
       let stackTop = kstackTop(i)
-      let rsp = stackTop - 56
+      let rsp = stackTop - uint64(SavedRegs + 1) * 8
       let frame = cast[ptr UncheckedArray[uint64]](rsp)
-      frame[0] = 0  # r15
-      frame[1] = 0  # r14
-      frame[2] = 0  # r13
-      frame[3] = 0  # r12
-      frame[4] = 0  # rbx
-      frame[5] = 0  # rbp
-      frame[6] = if entry != nil: cast[uint64](entry) else: 0  # ret → entry
+      for j in 0 ..< SavedRegs: frame[j] = 0
+      frame[SavedRegs] = if entry != nil: cast[uint64](entry) else: 0  # ret → entry
       procTable.tasks[i].rsp = rsp
       inc procTable.nextPid
       inc procTable.taskCount
@@ -256,7 +258,7 @@ proc procSpawn*(name: cstring; entry: TaskProc;
 proc procAdoptCurrent*(name: cstring; cls: TaskClass): int =
   ## Make the context that is running right now (the boot flow → shell) a real
   ## task, so the scheduler can switch away from it AND back. No initial frame:
-  ## its rsp is saved by the first preemptiveSwitch away from it. Before this,
+  ## its rsp is saved by the first contextSwitch away from it. Before this,
   ## the shell ran as "idle" (current = -1) and its context was discarded on the
   ## first switch to an app, so the shell never answered again.
   assert procTable.current < 0, "procAdoptCurrent: a task is already current"
@@ -283,22 +285,17 @@ proc procAdoptCurrent*(name: cstring; cls: TaskClass): int =
 proc procSpawnRing3*(name: cstring; appMain: uint64; userStackTop: uint64;
                      regionSlot: int32; cr3: uint64 = 0): int =
   ## Spawn a ring-3 app task. The kstack is built to look exactly like a task
-  ## preempted inside the PIT handler: preemptiveSwitch `ret`s through slot 0
+  ## interrupted by the timer: contextSwitch `ret`s through slot 0
   ## into isr_restore, which pops the GPRs and iretq's into ring 3 at appMain.
   ## (Without slot 0 the `ret` popped the zeroed r15 slot and jumped to address
   ## 0 in ring 0 — the #UD loop at RIP=0x101e, TW#65/TW#72.)
   ##
-  ## Frame layout on kstack (low RSP → high):
-  ##   [0..7]     return address = isr_restore
-  ##   [8..127]   15 GPRs × 8 bytes  (zeroed)
-  ##   [128..135] vector_num         (0)
-  ##   [136..143] error_code         (0)
-  ##   [144..151] RIP  = appMain
-  ##   [152..159] CS   = UserCS
-  ##   [160..167] RFLAGS = 0x202 (IF=1, reserved bit 1)
-  ##   [168..175] RSP  = userStackTop
-  ##   [176..183] SS   = UserDS
-  ## Total: 184 bytes
+  ## Frame on the kstack, from low (rsp) to high, 8 bytes each:
+  ##   SavedRegs × 0          what contextSwitch pops
+  ##   isr_restore            where it returns to
+  ##   15 × 0                 the general registers
+  ##   0, 0                   vector number, error code
+  ##   appMain, UserCS, 0x202 (IF=1, reserved bit 1), userStackTop, UserDS    for iretq
   for i in 0 ..< MaxTasks:
     if not procTable.tasks[i].used:
       let t = claimSlot(i)
@@ -319,9 +316,12 @@ proc procSpawnRing3*(name: cstring; appMain: uint64; userStackTop: uint64;
       t.wakeAt     = 0
       t.cr3        = cr3        # its own address space: set before it can run
 
-      let rsp = kstackTop(i) - 184
-      let f = cast[ptr UncheckedArray[uint64]](rsp)
-      f[0] = isrRestoreAddr()      # preemptiveSwitch `ret` target
+      const FrameWords = SavedRegs + 1 + 15 + 2 + 5
+      let rsp = kstackTop(i) - uint64(FrameWords) * 8
+      let saved = cast[ptr UncheckedArray[uint64]](rsp)
+      for j in 0 ..< SavedRegs: saved[j] = 0
+      let f = cast[ptr UncheckedArray[uint64]](rsp + uint64(SavedRegs) * 8)
+      f[0] = isrRestoreAddr()      # contextSwitch `ret` target
       # 15 GPRs (indices 1..15) — all zero
       for j in 1 .. 15: f[j] = 0
       f[16] = 0                    # vector_num
@@ -371,30 +371,119 @@ proc procKill*(slot: int): bool =
   dec procTable.taskCount
   true
 
-# ── Pick-next ─────────────────────────────────────────────────────────────────
+# ── Who runs next ─────────────────────────────────────────────────────────────
+#
+# 1. A woken task runs at once: at the end of the syscall or the interrupt that woke it. What it interrupts goes on
+#    when it blocks again.
+# 2. Every tick goes to the ring, in order, whoever was woken. So programs that keep waking each other share the
+#    turns they have, and cannot keep a third one from its own.
+# 3. A task whose turn came between two ticks (the one before it blocked) keeps the CPU through the next tick.
+#    Otherwise two programs that block just before each tick would leave a third only the crumbs.
+# A task never gives way to one of a lower class.
+
+proc pickRing(pt: var ProcessTable; cls: int): int16 =
+  ## The next Ready task in this class's ring, or -1. Turns the ring, so the one after it is next.
+  let h = pt.heads[cls]
+  if h == -1: return -1
+  var slot = h
+  for _ in 0 ..< MaxTasks:
+    if pt.tasks[slot].state == ptsReady:
+      pt.heads[cls] = pt.tasks[slot].classNext
+      return slot
+    slot = pt.tasks[slot].classNext
+    if slot == h: break
+  -1
+
+proc pickAhead(pt: ProcessTable; cls: int; why: TaskAhead): int16 =
+  ## The Ready task of this class that is ahead for this reason, or -1: of the woken the first, of the interrupted
+  ## the last (they are nested).
+  result = -1
+  for i in 0 ..< MaxTasks:
+    if not pt.tasks[i].used or pt.tasks[i].state != ptsReady or int(pt.tasks[i].class) != cls or
+       pt.tasks[i].ahead != why: continue
+    if result < 0 or (pt.tasks[i].aheadSeq < pt.tasks[result].aheadSeq) == (why == taWoken): result = int16(i)
+
+proc lowestClass(pt: ProcessTable): int =
+  ## The current task gives way to its own class and the ones above it; if it cannot run, to all.
+  let c = pt.current
+  if c >= 0 and pt.tasks[c].used and pt.tasks[c].state == ptsRunning: int(pt.tasks[c].class) else: 2
+
+proc currentCanRun*(pt: ProcessTable): bool =
+  pt.current >= 0 and pt.tasks[pt.current].used and pt.tasks[pt.current].state == ptsRunning
 
 proc procPickNext*(pt: var ProcessTable): int16 =
-  ## O(1): find highest non-empty class, return head of its ring.
-  ## Returns -1 if no task is ready (idle).
-  for cls in 0 .. 2:
-    let h = pt.heads[cls]
-    if h == -1: continue
-    # Scan within class for a Ready task (skip Blocked/Running/Zombie)
-    var slot = h
-    for _ in 0 ..< MaxTasks:
-      if pt.tasks[slot].state == ptsReady:
-        # Rotate ring so next call gets the following task (round-robin)
-        pt.heads[cls] = pt.tasks[slot].classNext
-        return slot
-      slot = pt.tasks[slot].classNext
-      if slot == h: break
+  ## The next Ready task by turns, highest class first, or -1.
+  for cls in 0 .. lowestClass(pt):
+    let slot = pickRing(pt, cls)
+    if slot >= 0: return slot
   -1
+
+proc procPickAtTick*(pt: var ProcessTable): int16 =
+  ## At a tick: the task to switch to, or -1 to go on with the current one. Whoever was woken before the tick and has
+  ## not run yet no longer interrupts anybody; it still goes first when the current task blocks.
+  pt.woke = false
+  if pt.midTick and pt.currentCanRun:
+    pt.midTick = false
+    for cls in 0 ..< int(pt.tasks[pt.current].class):
+      let slot = pickRing(pt, cls)
+      if slot >= 0: return slot
+    return -1
+  procPickNext(pt)
+
+proc procPickWoken*(pt: var ProcessTable): int16 =
+  ## Between ticks, with a current task that could go on: a woken task to run instead, or -1.
+  if not pt.woke: return -1
+  for cls in 0 .. lowestClass(pt):
+    let slot = pickAhead(pt, cls, taWoken)
+    if slot >= 0: return slot
+  pt.woke = false
+  -1
+
+proc procPickOnBlock*(pt: var ProcessTable; byTurn: var bool): int16 =
+  ## Between ticks, when the current task cannot go on: the next one, or -1 if nothing can run. `byTurn`: it got
+  ## the CPU from the ring.
+  byTurn = false
+  for cls in 0 .. 2:
+    for why in [taWoken, taInterrupted]:
+      let slot = pickAhead(pt, cls, why)
+      if slot >= 0: return slot
+    let slot = pickRing(pt, cls)
+    if slot >= 0:
+      byTurn = true
+      return slot
+  -1
+
+proc setAhead(pt: var ProcessTable; slot: int; why: TaskAhead) =
+  inc pt.aheadSeq
+  pt.tasks[slot].ahead = why
+  pt.tasks[slot].aheadSeq = pt.aheadSeq
+
+proc now(): uint64 {.inline.} =
+  when defined(testing): mockTicks else: pitTicks()
+
+proc procTake*(pt: var ProcessTable; next: int16; atTick, byTurn: bool) =
+  ## Make `next` (from one of the picks above) the current task. The caller switches the stacks.
+  doAssert next >= 0 and next != pt.current and pt.tasks[next].used and pt.tasks[next].state == ptsReady,
+    "scheduler: the task to run is the current one, or it is not ready"
+  if pt.currentCanRun:
+    # Only a Running task goes back to Ready. A Blocked one (out of its ring) stays Blocked until it is woken.
+    pt.tasks[pt.current].state = ptsReady
+    if not atTick: setAhead(pt, pt.current, taInterrupted)
+  if pt.tasks[next].ahead == taWoken:
+    inc pt.stats.wokenRuns
+    pt.stats.wokenLate += now() - pt.tasks[next].wokenAt
+  pt.tasks[next].ahead = taNo
+  pt.tasks[next].state = ptsRunning
+  pt.current = next
+  pt.midTick = byTurn and not atTick
+  inc pt.tasks[next].switches
+  inc pt.stats.totalSwitches
 
 # ── Stats update (called on every quantum) ────────────────────────────────────
 
 proc procTickCurrent*(pt: var ProcessTable) =
   let slot = pt.current
-  if slot >= 0 and slot < MaxTasks and pt.tasks[slot].used:
+  if slot >= 0 and slot < MaxTasks and pt.tasks[slot].used and pt.tasks[slot].state != ptsBlocked:
     inc pt.tasks[slot].cpuTicks
     inc pt.stats.ticksPerClass[int(pt.tasks[slot].class)]
   else:
@@ -420,25 +509,29 @@ proc procSleepUntil*(slot: int; ticks: uint64) =
   procTable.tasks[slot].state  = ptsBlocked
   ringRemove(procTable, int16(slot), int(procTable.tasks[slot].class))
 
+proc wakeTask(pt: var ProcessTable; slot: int) =
+  ## Blocked -> able to run. The current task can be the one: it waits in its own idle loop when nothing else runs.
+  pt.tasks[slot].wakeAt = 0
+  pt.tasks[slot].state = if slot == int(pt.current): ptsRunning else: ptsReady
+  ringInsertTail(pt, int16(slot), int(pt.tasks[slot].class))
+
 proc procWake*(slot: int) =
-  ## Make a blocked task runnable now (it still runs at the next scheduling point). No effect on a
+  ## What a blocked task waited for has happened: it runs at the end of this syscall or interrupt. No effect on a
   ## task that is not blocked. Call with interrupts off or from interrupt context.
   if slot < 0 or slot >= MaxTasks: return
   if not procTable.tasks[slot].used or procTable.tasks[slot].state != ptsBlocked: return
-  procTable.tasks[slot].wakeAt = 0
-  procTable.tasks[slot].state = ptsReady
-  ringInsertTail(procTable, int16(slot), int(procTable.tasks[slot].class))
+  wakeTask(procTable, slot)
+  if slot == int(procTable.current):
+    inc procTable.stats.wokenRuns            # it has the CPU already
+  else:
+    setAhead(procTable, slot, taWoken)
+    procTable.tasks[slot].wokenAt = now()
+    procTable.woke = true
 
 proc procWakeExpired*(pt: var ProcessTable) =
-  ## Check all blocked tasks; wake any whose wakeAt <= now.
-  ## Called every PIT tick from pitIrqHandler.
-  when defined(testing):
-    let now = mockTicks
-  else:
-    let now = pitTicks()
+  ## Every tick: wake the blocked tasks whose time has come. They wait for their turn in the
+  ## ring (a finer timer is ROADMAP 10).
   for i in 0 ..< MaxTasks:
     if pt.tasks[i].used and pt.tasks[i].state == ptsBlocked and
-       pt.tasks[i].wakeAt > 0 and now >= pt.tasks[i].wakeAt:
-      pt.tasks[i].wakeAt = 0
-      pt.tasks[i].state  = ptsReady
-      ringInsertTail(pt, int16(i), int(pt.tasks[i].class))
+       pt.tasks[i].wakeAt > 0 and now() >= pt.tasks[i].wakeAt:
+      wakeTask(pt, i)

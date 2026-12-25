@@ -10,6 +10,7 @@
 import ../../ipc/handles/handle_table
 import ../../ipc/handles/channel
 import ../process_table
+import ../task_switch
 import ../buffers/kbuffers
 import ../../ipc/buffers/types as bufTypes
 import ../../core/log
@@ -276,8 +277,8 @@ proc abiWait*(items: pointer; n: int; ticks: uint32): int {.nimcall.} =
   ## Block until one of up to WaitMax channel ends is readable or its peer has closed, or the
   ## timeout (PIT ticks; 0xFFFFFFFF = forever) passes. Each item's `ready` gets bit 0 (readable) and
   ## bit 1 (peer closed). Returns how many items are ready (0 = timed out) or a negative error.
-  ## A blocked task is not scheduled and costs nothing; a channel write or close wakes it. It then
-  ## runs at the next scheduling point (a tick, today): sub-tick wake latency needs a finer timer.
+  ## A blocked task is not scheduled and costs nothing; a channel write or close wakes it, and it
+  ## runs at once (kernel/task_switch.nim). A timeout is counted in ticks.
   let t = khMe()
   if t < 0: return code(crBadTask)
   if n < 1 or n > WaitMax: return code(crBadHandle)
@@ -315,6 +316,5 @@ proc abiWait*(items: pointer; n: int; ticks: uint32): int {.nimcall.} =
     gWaitN[t] = n
     for i in 0 ..< n: gWaitEnds[t][i] = ends[i]
     procSleepUntil(t, if forever: 0'u64 else: deadline)   # wakeAt = 0: blocked until woken
-    while procTable.tasks[t].state == ptsBlocked:
-      sti(); hlt(); cli()                    # syscalls run with IF=0: let the tick switch us away
+    blockUntilWoken(t)
     gWaitN[t] = 0

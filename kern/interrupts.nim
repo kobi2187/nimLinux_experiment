@@ -143,6 +143,8 @@ const
   IRQ_KEYBOARD* = 33
   IRQ_SERIAL1* = 36
   IRQ_SERIAL2* = 35
+  VecGiveUpCpu* = 48        ## software interrupt: a task in the kernel gives the CPU away
+  FirstUnwiredVector = 49
 
 # ═══════════════════════════════════════════════════════════════════════════
 # IDT Initialization
@@ -221,13 +223,14 @@ proc isr_entry_44() {.importc, cdecl.}
 proc isr_entry_45() {.importc, cdecl.}
 proc isr_entry_46() {.importc, cdecl.}
 proc isr_entry_47() {.importc, cdecl.}
+proc isr_entry_48() {.importc, cdecl.}
 
 proc isrAddr(p: proc() {.cdecl.}): uint64 {.inline.} =
   ## Extract the raw function pointer address from a cdecl proc.
   cast[uint64](p)
 
 # Table of all entry stub addresses (indexed by vector)
-let isrEntries: array[48, uint64] = [
+let isrEntries: array[FirstUnwiredVector, uint64] = [
   isrAddr(isr_entry_0),  isrAddr(isr_entry_1),
   isrAddr(isr_entry_2),  isrAddr(isr_entry_3),
   isrAddr(isr_entry_4),  isrAddr(isr_entry_5),
@@ -252,6 +255,7 @@ let isrEntries: array[48, uint64] = [
   isrAddr(isr_entry_42), isrAddr(isr_entry_43),
   isrAddr(isr_entry_44), isrAddr(isr_entry_45),
   isrAddr(isr_entry_46), isrAddr(isr_entry_47),
+  isrAddr(isr_entry_48),
 ]
 
 proc loadIdt*(mgr: InterruptManager) {.inline.} =
@@ -269,12 +273,12 @@ proc initializeIdt*(manager: InterruptManager, kernelCodeSelector: uint16): Resu
 
   let flags = IDT_PRESENT or IDT_DPL_KERNEL or IDT_INTERRUPT_GATE
 
-  # Wire ISR entry stubs for vectors 0-47
-  for i in 0..<48:
+  # Wire ISR entry stubs. All are kernel-only gates: a program that executes `int 48` gets a protection fault.
+  for i in 0..<isrEntries.len:
     setIdtEntry(manager.idt[i], isrEntries[i], kernelCodeSelector, flags)
 
-  # Fill remaining entries 48-255 with zeroed-but-present entries (no valid offset)
-  for i in 48..<256:
+  # Fill the remaining entries with zeroed-but-present entries (no valid offset)
+  for i in isrEntries.len..<256:
     manager.idt[i].flags = flags
     manager.idt[i].selector = kernelCodeSelector
     manager.idt[i].ist = 0
@@ -366,6 +370,10 @@ proc dispatchException*(manager: InterruptManager, ctx: ptr ExceptionContext): R
 
 proc fatalExceptionHandler*(ctx: ptr ExceptionContext)   # crash report, below
 
+var afterDeviceInterrupt*: proc() {.nimcall.}
+  ## Called when a hardware interrupt has been handled and acknowledged: a program it woke runs now
+  ## (kernel/task_switch.nim).
+
 proc nimInterruptDispatch*(ctx: ptr ExceptionContext) {.exportc, cdecl.} =
   ## Called from isr_common_stub. Dispatches to registered Nim handler.
   let mgr = getInterruptManager()
@@ -373,6 +381,8 @@ proc nimInterruptDispatch*(ctx: ptr ExceptionContext) {.exportc, cdecl.} =
     let r = mgr.dispatchException(ctx)
     if r.isErr and ctx.vectorNum < 32:
       fatalExceptionHandler(ctx)
+    if ctx.vectorNum in uint64(IRQ_OFFSET) ..< uint64(IRQ_OFFSET + 16) and afterDeviceInterrupt != nil:
+      afterDeviceInterrupt()
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Default Exception Handlers

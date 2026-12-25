@@ -193,6 +193,9 @@ var syscallArgsCheck*: proc(nr: uint64; a: array[4, uint64]): bool {.nimcall.}
   ## Set at boot (kernel/abi/user_args_gate.nim): may the caller's pointer arguments be touched?
   ## nil only in host tests, which have no caller memory to check against.
 
+var syscallDone*: proc() {.nimcall.}
+  ## Set at boot: called at the end of every syscall (a program the call woke runs now). nil in host tests.
+
 proc syscallDispatch*(nr, a0, a1, a2, a3: uint64): uint64 {.exportc: "syscallDispatch", cdecl.} =
   ## Called from syscall_entry asm stub. Dispatches by nr through syscallTable.
   ## Returns result in RAX (Nim cdecl convention on x86-64).
@@ -203,7 +206,8 @@ proc syscallDispatch*(nr, a0, a1, a2, a3: uint64): uint64 {.exportc: "syscallDis
   if fn == 0: return high(uint64)
   if syscallArgsCheck != nil and not syscallArgsCheck(nr, [a0, a1, a2, a3]): return refusedResult(nr)
   type Fn5 = proc(a0, a1, a2, a3, a4: uint64): uint64 {.cdecl.}
-  cast[Fn5](fn)(a0, a1, a2, a3, 0)
+  result = cast[Fn5](fn)(a0, a1, a2, a3, 0)
+  if syscallDone != nil: syscallDone()
 
 # ─── GDT table (7 entries, patched at runtime for TSS descriptor) ───────────
 #
