@@ -2977,3 +2977,27 @@ model's own channels and by `nimixGrantRegion`, whose tokens nothing accepts: ne
 **Checked:** `abifuzz` tries every retired call and to kill every program by number while another program runs, which must survive. With the
 kill put back by hand, abifuzz ends itself and the test fails. `test_syscall_table` fails if a retired number reaches anything else.
 **Found:** `tests/test_shell.nim` is in no Makefile target and does not link on the host, so the shell's command parsing is only tested in QEMU.
+
+## 2026-12-25 — A woken program runs at once (ROADMAP 9)
+
+**Before:** the kernel switched programs only at the 10 ms tick. A program that waited kept the CPU, asleep, until the tick, and the one it
+had sent a message to waited its turn after that. **Now** the switch happens at the end of the syscall or interrupt that woke the program, and
+a program that waits gives the CPU away immediately.
+**Measured** (`hoptest`, QEMU): 1000 requests with their answers, beside two programs that compute without a pause: 17 ticks in all. With the
+new switches turned off: 8000. Real key presses: 0 ticks between the wake and the program running.
+**The rules** (`kernel/process_table.nim`, "Who runs next"; built, nothing fit: the scheduler is ours and this is about 80 lines):
+1. A woken program runs at once. What it interrupts goes on when it waits again.
+2. A tick always goes to the ring, in order, whoever was woken. Otherwise two programs waking each other would keep a third from running.
+3. A program whose turn came between two ticks keeps the CPU through the next one. Otherwise programs that go to sleep just before each tick
+   would leave the others only the crumbs.
+**Rejected:** putting the woken program at the front of the ring. Simple, but it breaks rule 2.
+**What it costs:** a program that sends many messages is interrupted at the first one if the receiver was waiting. A batch call
+(`nimixChanWriteBatch`) is one syscall and so one switch.
+**A program that sleeps** still wakes at a tick and waits for its turn (ROADMAP 10). The shell is part of the kernel: when it wakes a program
+it goes on until it waits itself.
+**Found, a wrong belief:** the timer's switch routine (`preemptiveSwitch`) did not save the registers that a C function must preserve. It worked
+only because of the code the compiler happened to make for its one caller, and crashed as soon as there was a second. `contextSwitch`, which
+saves them, was there all along and unused; it is now the only one.
+**Checked:** `tests/test_sched_order.nim` plays 300 random mixes of programs that try to keep the CPU, and breaking each rule makes it fail;
+`hoptest` fails with the new switches off; `fault int`: a program that raises the kernel's switch interrupt itself is ended.
+**Memory:** under 1 KB.

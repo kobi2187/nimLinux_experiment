@@ -46,7 +46,8 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | Boot info | `arch/common/boot_info.nim` | BUILT | multiboot2 parse → BootInfo |
 | Interrupts | `kern/interrupts.nim` | BUILT | IDT init, ISR registration |
 | PIC | `drivers/pic.nim` | BUILT | pic init, EOI |
-| PIT | `drivers/pit.nim` | BUILT | 100 Hz tick, pitUptimeTicks() |
+| PIT | `drivers/pit.nim` | BUILT | 100 Hz tick counter |
+| Task switch | `kernel/task_switch.nim` (who runs next: `kernel/process_table.nim`) | BUILT | the only code that switches tasks: at a tick, at the end of a device interrupt or syscall that woke one, or when a task blocks. Waiting inside the kernel: `blockUntilWoken`, `waitForTick` |
 | Keyboard map | `libnimix/nimix_keymap.h` (C), `input/evdev_keymap.nim` (Nim, the authority) | BUILT | evdev to raylib keys and characters; 1024 golden vectors + raylib's KeyboardKey enum keep the two in step |
 | raylib platform | `tools/raylib_nimix.py` (generated `build/raylib-nimix/`), `apps/c/rldemo` | BUILT | PLATFORM_NIMIX: raylib's memory platform + the display ABI; whole-frame present (damage = V5d); input = V5c |
 | Display ABI | `kernel/display/` (`display.nim`, `display_checks.nim`), syscalls 37-40 (v2: modes), `kernel/abi/nimix_abi.h` | BUILT | a program presents a rect of an owned buffer onto the scanout; implicit ownership; the kernel is still the only GPU toucher (device capabilities R0/R2 will move it) |
@@ -217,7 +218,8 @@ dispatcher_server  (CPS priority queue, 4 QoS classes)
 
 kernel scheduler
   ├─ preemptive ring (Realtime > Server > App)
-  ├─ PIT 100 Hz tick → procWakeExpired
+  ├─ PIT 100 Hz tick → sleepers wake; the next in the ring gets its turn
+  ├─ a wake (message, device) → the woken task runs at once
   └─ each model fills SchedulerVTable + IpcVTable
 
 virtio-gpu ← app_server / raylib PLATFORM_CUSTOM backend
@@ -292,7 +294,7 @@ monolithic model may still link a server in.
 | Seam | Tension | Expected move |
 |------|---------|--------------|
 | Address spaces | One shared space; per-region User windows | Stage A buffer page rights per switch → per-app CR3 (Stage B, decided 2026-10-27) |
-| Blocking in syscalls | Interim `sti;hlt` (waitForTick) | Phase E block-on-mailbox / wake-on-deliver |
+| Blocking in syscalls | `blockUntilWoken` gives the CPU away at once | timeouts still count 10 ms ticks (ROADMAP 10) |
 | Server-owned channel lifetime | Channel + cap survive the owning server's exit | Release on task exit (cap revocation by pid) |
 | Boot sequence | disk mount timing vs server spawn | Milestone 1: resolve open question #1 |
 | Virtio transport | blk driver is MMIO-only; QEMU attaches virtio-blk-pci | SPAWN virtio-pci behind VirtioTransport vtable (2026-06-27); blk+net migrate to vtable |
@@ -368,3 +370,4 @@ monolithic model may still link a server in.
 | 2026-12-24 | New pure library `servers/files/approvals.nim`: what the user approved, per program file and folder. Not connected to anything yet | DECISIONS.md, The approval store |
 | 2026-12-24 | The file server has a second channel, from the launcher: which program may use which folder (`servers/files/program_rules.nim`, `kernel/process/file_access.nim`). `client` in the dispatcher's messages to servers is now the launcher's number for the program | DECISIONS.md, Each program has its own folders |
 | 2026-12-25 | Named channels and the kill call removed: syscalls 4, 5, 12, 16, 17, 28, 29, 35, 36 retired. `ipc/server_chan`, `ipc/sip_chan`, `kernel/ipc/msgpack_chan`, `servers/fs`, `servers/ping` are gone; WASM programs reach no server | DECISIONS.md, No sending by name |
+| 2026-12-25 | Task switching moved from `drivers/pit.nim` to `kernel/task_switch.nim`, and happens on a wake or a block, not only at a tick | DECISIONS.md, A woken program runs at once |
