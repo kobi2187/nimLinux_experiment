@@ -55,10 +55,14 @@ var
 when defined(amd64) or defined(x86_64):
   proc serialInb(port: uint16): uint8 {.inline.} = inb(port)
   proc serialOutb(port: uint16, val: uint8) {.inline.} = outb(port, val)
+  proc irqOff(): uint64 {.inline.} = disableInterrupts()
+  proc irqRestore(flags: uint64) {.inline.} = restoreInterrupts(flags)
 else:
   # Fallback for non-x86
   proc serialInb(port: uint16): uint8 = 0
   proc serialOutb(port: uint16, val: uint8) = discard
+  proc irqOff(): uint64 = 0
+  proc irqRestore(flags: uint64) = discard
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Initialization
@@ -133,19 +137,27 @@ proc putChar*(serial: SerialPort, c: char) =
   ## Write a single character to serial port.
   ##
   ## Note: Blocks until transmitter is ready (busy-wait).
-  if consoleMirror != nil and not inMirror:   # guard: the mirror may log
-    inMirror = true
-    consoleMirror(c)
-    inMirror = false
-  if not serial.initialized:
+  ## The screen copy and the serial byte are one step, with interrupts off: a task switch between them put two
+  ## programs' output on the screen in another order than on serial, and one inside the mirror (`inMirror` set)
+  ## made the other program's characters skip the screen. The wait itself is done with interrupts as they were.
+  doAssert not serial.initialized or serial.port > 0, "serial port address invalid"
+  if not serial.initialized and consoleMirror == nil: return    # nowhere to write (also: every host test)
+  while true:
+    if serial.initialized:
+      while not serial.isTransmitReady(): discard
+    let flags = irqOff()
+    if serial.initialized and not serial.isTransmitReady():   # another task took the slot meanwhile
+      irqRestore(flags)
+      continue
+    if consoleMirror != nil and not inMirror:   # guard: the mirror may log
+      inMirror = true
+      consoleMirror(c)
+      inMirror = false
+      if serial.initialized:                    # what the mirror logged went out first
+        while not serial.isTransmitReady(): discard
+    if serial.initialized: serialOutb(serial.port + SerData, uint8(c))
+    irqRestore(flags)
     return
-
-  # Wait for transmitter to be ready
-  while not serial.isTransmitReady():
-    discard
-
-  doAssert serial.port > 0, "serial port address invalid"
-  serialOutb(serial.port + SerData, uint8(c))
 
 proc putString*(serial: SerialPort, s: cstring) =
   ## Write a null-terminated string to serial port.

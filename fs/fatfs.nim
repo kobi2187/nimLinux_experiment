@@ -95,6 +95,11 @@ proc fsMount*(): bool =
   klogInt(llWarn, "fs: mount failed, err=", int64(r))
   false
 
+proc fsForget*() {.nimcall.} =
+  ## Somebody else may have changed the disk: drop everything cached. The next file call mounts it again by itself
+  ## (option 0 = mount on first use), so this touches no hardware and is safe while a task is being cleaned up.
+  if fsMounted: discard f_mount(addr fatfsObj, "", 0)
+
 # ── File reading ──────────────────────────────────────────────────────────────
 
 type
@@ -136,6 +141,12 @@ proc fsReadInto*(path: cstring, buf: ptr byte, bufLen: int): tuple[res: FileResu
     return (fReadError, 0)
 
   (fOk, int(bytesRead))
+
+proc fsReadWhole*(path: cstring; buf: ptr byte; cap: int): int {.nimcall.} =
+  ## Mount if needed and read a whole file: bytes read, or -1.
+  if not fsMounted and not fsMount(): return -1
+  let (res, n) = fsReadInto(path, buf, cap)
+  if res != fOk: -1 else: n
 
 # ── Directory listing ─────────────────────────────────────────────────────────
 

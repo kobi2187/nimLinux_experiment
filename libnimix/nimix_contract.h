@@ -18,6 +18,8 @@
 #define NIMIX_PORT_LOST_OP 0xFFFFu
 #define NIMIX_DISPLAY_MAX_MODES 8
 #define NIMIX_DISPLAY_FORMAT_B8G8R8X8 1
+#define NIMIX_DISK_SECTOR_BYTES 512
+#define NIMIX_DISK_MAX_SECTORS 16
 
 enum {  /* MsgClass */
     NIMIX_MsgClass_mcRequest = 0,
@@ -37,11 +39,14 @@ enum {  /* PortStatus */
     NIMIX_PortStatus_psFull = 8,
     NIMIX_PortStatus_psNoResource = 9,
     NIMIX_PortStatus_psNoDevice = 10,
+    NIMIX_PortStatus_psIoError = 11,
 };
 
 enum {  /* PortKind */
     NIMIX_PortKind_pkInput = 0,
     NIMIX_PortKind_pkDisplay = 1,
+    NIMIX_PortKind_pkDisk = 2,
+    NIMIX_PortKind_pkSound = 3,
 };
 
 enum {  /* InputOp */
@@ -68,6 +73,20 @@ enum {  /* DisplayOp */
     NIMIX_DisplayOp_doModes = 1,
     NIMIX_DisplayOp_doSetMode = 2,
     NIMIX_DisplayOp_doPresent = 3,
+};
+
+enum {  /* DiskOp */
+    NIMIX_DiskOp_koInfo = 0,
+    NIMIX_DiskOp_koRead = 1,
+    NIMIX_DiskOp_koWrite = 2,
+    NIMIX_DiskOp_koSettled = 3,
+};
+
+enum {  /* SoundOp */
+    NIMIX_SoundOp_soInfo = 0,
+    NIMIX_SoundOp_soPlay = 1,
+    NIMIX_SoundOp_soQueued = 2,
+    NIMIX_SoundOp_soEnd = 3,
 };
 
 typedef struct __attribute__((packed)) {
@@ -144,4 +163,40 @@ typedef struct __attribute__((packed)) {
     int32_t dy;
 } NimixPresentWire;
 _Static_assert(sizeof(NimixPresentWire) == 32, "NimixPresentWire must match its Nim type");
+
+typedef struct __attribute__((packed)) {
+    uint64_t sectors;
+    uint32_t sectorBytes;
+    uint32_t maxSectors;
+} NimixDiskInfoWire;
+_Static_assert(sizeof(NimixDiskInfoWire) == 16, "NimixDiskInfoWire must match its Nim type");
+
+typedef struct __attribute__((packed)) {
+    uint64_t sector;
+    uint32_t count;
+    uint32_t handle;
+    uint32_t offset;
+} NimixDiskIoWire;
+_Static_assert(sizeof(NimixDiskIoWire) == 20, "NimixDiskIoWire must match its Nim type");
+
+typedef struct __attribute__((packed)) {
+    uint32_t rate;
+    uint16_t channels;
+    uint16_t sampleBytes;
+    uint32_t blockBytes;
+    uint32_t maxQueued;
+} NimixSoundInfoWire;
+_Static_assert(sizeof(NimixSoundInfoWire) == 16, "NimixSoundInfoWire must match its Nim type");
+
+typedef struct __attribute__((packed)) {
+    uint32_t handle;
+    uint32_t offset;
+    uint32_t bytes;
+} NimixSoundPlayWire;
+_Static_assert(sizeof(NimixSoundPlayWire) == 12, "NimixSoundPlayWire must match its Nim type");
+
+typedef struct __attribute__((packed)) {
+    uint32_t blocks;
+} NimixSoundQueuedWire;
+_Static_assert(sizeof(NimixSoundQueuedWire) == 4, "NimixSoundQueuedWire must match its Nim type");
 

@@ -10,10 +10,11 @@
 import ../../ipc/handles/handle_table
 import ../../ipc/handles/channel
 import ../process_table
+import ../task_switch
 import ../buffers/kbuffers
 import ../../ipc/buffers/types as bufTypes
 import ../../core/log
-import ../../drivers/pit
+import ../../drivers/[pit, tsc]
 import ../../arch/x86_64/cpu_primitives
 
 const WaitMax* = 32                 ## handles one wait can cover
@@ -79,14 +80,14 @@ proc khGrant*(fromTask: int; h: Handle; childSlot: int; rights: Rights): bool =
   ## creating the task and letting it run.
   if fromTask < 0 or childSlot < 0 or childSlot >= HsMaxTasks: return false
   doAssert hsAttach(gHs, childSlot) == heOk, "khGrant: the child's slot is not a task"
+  let first = hsHandleCount(gHs, childSlot) == 0
   var f: Flight
   if hsTransferOut(gHs, fromTask, h, rights, f) != heOk: return false
   var nh: Handle
   if hsTransferIn(gHs, childSlot, f, nh) != heOk:
-    var d: Destroyed
-    hsDropFlight(gHs, f, d)
+    chDropFlight(gHs, gCh, f)
     return false
-  if nh != BootstrapHandle:
+  if first and nh != BootstrapHandle:
     klog(llWarn, "khGrant: first handle is not the bootstrap value")
   true
 
@@ -119,6 +120,7 @@ proc abiChanPair*(req: pointer): int {.nimcall.} =
   ## sees on every message written through it. Rights are limited to what a channel end has.
   let t = khMe()
   if t < 0: return code(crBadTask)
+  if not chMayCreate(gCh, t): return code(crNoChannels)
   var q = cast[ptr ChanPairReq](req)[]
   let mask = rtChannelDefault
   var r0 = Rights(q.rights0) and mask
@@ -272,18 +274,36 @@ proc abiChanStatus*(h: uint32): int {.nimcall.} =
 type WaitItem {.packed.} = object
   h, ready: uint32
 
-proc abiWait*(items: pointer; n: int; ticks: uint32): int {.nimcall.} =
-  ## Block until one of up to WaitMax channel ends is readable or its peer has closed, or the
-  ## timeout (PIT ticks; 0xFFFFFFFF = forever) passes. Each item's `ready` gets bit 0 (readable) and
+type
+  UntilKind = enum utForever, utTick, utMoment
+  Until = object
+    case kind: UntilKind
+    of utForever: discard
+    of utTick: tick: uint64          ## pitTicks()
+    of utMoment: ns: uint64          ## the fine clock
+
+proc passed(u: Until): bool =
+  case u.kind
+  of utForever: false
+  of utTick: pitTicks() >= u.tick
+  of utMoment: tscNanos() >= u.ns
+
+proc sleepUntil(t: int; u: Until) =
+  case u.kind
+  of utForever: procSleepUntil(t, 0)          # 0: until somebody wakes it
+  of utTick: procSleepUntil(t, u.tick)
+  of utMoment: procSleepUntilNs(t, u.ns)
+
+proc waitOn(items: pointer; n, least: int; until: Until): int =
+  ## Block until one of up to WaitMax (and at least `least`) channel ends is readable or its peer has closed, or
+  ## `until` has passed. Each item's `ready` gets bit 0 (readable) and
   ## bit 1 (peer closed). Returns how many items are ready (0 = timed out) or a negative error.
-  ## A blocked task is not scheduled and costs nothing; a channel write or close wakes it. It then
-  ## runs at the next scheduling point (a tick, today): sub-tick wake latency needs a finer timer.
+  ## A blocked task is not scheduled and costs nothing; a channel write or close wakes it, and it
+  ## runs at once (kernel/task_switch.nim).
   let t = khMe()
   if t < 0: return code(crBadTask)
-  if n < 1 or n > WaitMax: return code(crBadHandle)
+  if n < least or n > WaitMax: return code(crBadHandle)
   let it = cast[ptr UncheckedArray[WaitItem]](items)
-  let forever = ticks == 0xFFFFFFFF'u32
-  let deadline = pitTicks() + uint64(ticks)
   var ends: array[WaitMax, int32]
   var isPort: array[WaitMax, bool]
   for i in 0 ..< n:
@@ -311,10 +331,19 @@ proc abiWait*(items: pointer; n: int; ticks: uint32): int {.nimcall.} =
       it[i].ready = bits
       if bits != 0: inc ready
     if ready > 0: return ready
-    if not forever and pitTicks() >= deadline: return 0
+    if until.passed: return 0
     gWaitN[t] = n
     for i in 0 ..< n: gWaitEnds[t][i] = ends[i]
-    procSleepUntil(t, if forever: 0'u64 else: deadline)   # wakeAt = 0: blocked until woken
-    while procTable.tasks[t].state == ptsBlocked:
-      sti(); hlt(); cli()                    # syscalls run with IF=0: let the tick switch us away
+    sleepUntil(t, until)
+    blockUntilWoken(t)
     gWaitN[t] = 0
+
+proc abiWait*(items: pointer; n: int; ticks: uint32): int {.nimcall.} =
+  ## The timeout is a number of ticks, 0xFFFFFFFF = none.
+  waitOn(items, n, least = 1, if ticks == 0xFFFFFFFF'u32: Until(kind: utForever)
+                              else: Until(kind: utTick, tick: pitTicks() + uint64(ticks)))
+
+proc abiWaitUntil*(items: pointer; n: int; ns: uint64): int {.nimcall.} =
+  ## Until a moment on the fine clock (the time page's). n = 0: only sleep. -1 if there is no fine clock.
+  if not tscReady(): return -1
+  waitOn(items, n, least = 0, Until(kind: utMoment, ns: ns))

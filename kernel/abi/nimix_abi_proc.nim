@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0
 ## NimixOS ABI — process management procs.
-## Provides: abiGetArgs, abiProcList, abiSchedStats, abiProcKillPid.
+## Provides: abiGetArgs, abiProcList, abiSchedStats; and procKillPid, for the kernel and the shell only.
 
 import ../../kernel/process_table
 import task_cleanup
 import ../../mm/region_allocator
 import app_args
+import ../../arch/x86_64/cpu_primitives
 
 proc bufEmit*(dst: ptr UncheckedArray[char]; pos: var int; cap: int; s: cstring) =
   var i = 0
@@ -74,11 +75,16 @@ proc abiSchedStats*(buf: pointer; len: int): int {.nimcall.} =
   if pos < len: dst[pos] = '\0'
   pos
 
-proc abiProcKillPid*(pid: uint32): int {.nimcall.} =
-  ## Kill a task by PID. Frees its region. Returns 0=ok, -1=not found.
+proc procKillPid*(pid: uint32): int =
+  ## Kill a task by PID and release everything it owns. Returns 0=ok, -1=not found (or the caller itself:
+  ## this call could not return to it). Not a syscall: a program that could name any other could end it.
+  ## Release FIRST: the cleanup finds the task's handles and buffers through its live table entry. Killing first
+  ## left them all in the slot, for the next program started there to inherit. Interrupts are off so that the
+  ## victim cannot run with half its resources gone (the shell calls this with them on).
+  let fl = disableInterrupts()
+  defer: restoreInterrupts(fl)
   let slot = procFindPid(pid)
-  if slot < 0: return -1
-  let regionSlot = int(procTable.tasks[slot].regionSlot)
-  discard procKill(slot)
-  releaseTaskResources(pid, regionSlot)   # same cleanup as a normal exit
+  if slot < 0 or slot == int(procTable.current): return -1
+  releaseTaskResources(pid, int(procTable.tasks[slot].regionSlot))   # same cleanup, same order as a normal exit
+  discard procKill(slot)                                             # true: procFindPid just found it
   0

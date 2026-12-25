@@ -24,6 +24,7 @@ a kernel-mode fault (devtest crash-*) halts, one boot per fault.
 import argparse
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -60,13 +61,14 @@ class Guest:
     def text(self, start=0) -> str:
         return self.out[start:].replace(b"\x00", b"").decode(errors="replace")
 
-    def wait(self, pattern: str, timeout: float, start=0) -> bool:
+    def wait(self, pattern: str, timeout: float, start=0, times=1) -> bool:
+        """Until the pattern was printed (that many times). Two programs print in no fixed order: wait for each line."""
         deadline = time.time() + timeout
         while time.time() < deadline:
-            if pattern in self.text(start):
+            if self.text(start).count(pattern) >= times:
                 return True
             if self.proc.poll() is not None:
-                return pattern in self.text(start)
+                return self.text(start).count(pattern) >= times
             time.sleep(0.1)
         return False
 
@@ -161,7 +163,7 @@ def check_net(pcap):
 
 def boot(tmp, **kw) -> Guest:
     cfg = nq.QemuConfig(iso=os.path.join(ROOT, kw.pop("iso")), bios=kw.pop("bios"),
-                        disk=os.path.join(ROOT, "disk.img"), serial="stdio",
+                        disk=kw.pop("disk", os.path.join(ROOT, "disk.img")), serial="stdio",
                         qmp=os.path.join(tmp, "qmp.sock"), **kw)
     g = Guest(cfg)
     if not g.wait(PROMPT, 120):
@@ -257,7 +259,7 @@ CRASHES = [
     ("crash-pf",    "CPU EXCEPTION 14 (Page Fault) in kernel mode", "crashPageFault"),
     ("crash-ud",    "CPU EXCEPTION 6 (Invalid Opcode) in kernel mode", "crashInvalidOpcode"),
     # The index check fails in crashPanic, which the C compiler may inline.
-    ("crash-panic", "KERNEL PANIC", ("crashPanic", "devtest")),
+    ("crash-panic", "not in 0 .. 2 [IndexDefect]\n\n=== KERNEL PANIC", ("crashPanic", "devtest")),
 ]
 
 
@@ -278,7 +280,7 @@ def test_crashes(tmp, iso, bios, kernel) -> list:
         g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
         try:
             out = g.run(f"devtest {arg}", timeout=20, until="=== halted")
-            assert evidence in out, f"no '{evidence}' in: {out[-400:]}"
+            assert evidence in out.replace("\r", ""), f"no '{evidence}' in: {out[-400:]}"
             results.append((arg, True, named_frame(out, [symbolize.SymTab(kernel)], proc)))
         except Exception as e:                 # noqa: BLE001
             results.append((arg, False, str(e)))
@@ -291,6 +293,7 @@ USER_FAULTS = [
     # (fault.elf arg, serial evidence, proc the symbolizer must name)
     ("",   "CPU EXCEPTION 14 (Page Fault) in USER mode", "nullWrite"),
     ("ud", "CPU EXCEPTION 6 (Invalid Opcode) in USER mode", "invalidOpcode"),
+    ("int", "CPU EXCEPTION 13 (General Protection Fault) in USER mode", "kernelInterrupt"),
 ]
 
 
@@ -560,6 +563,44 @@ def test_raylib(tmp, iso, bios) -> list:
     return results
 
 
+def test_nim_raylib(tmp, iso, bios) -> list:
+    """The render server's command executor (Nim, with picolibc and raylib) as a program on NimixOS: the scene sent as draw
+    commands is, pixel for pixel, what raylib draws on the host. Bad commands, a churning heap and a failed bounds
+    check are survived or end only the program."""
+    ppm = os.path.join(tmp, "nimrl.ppm")
+    results = []
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk", "gpu"))
+    try:
+        mark = len(g.out)
+        g.type("nimrl hold")
+        assert g.wait("nimrl: presented", 60, mark), "never presented: " + g.text(mark)[-600:]
+        time.sleep(0.7)
+        g.qmp.screendump(ppm, device="gpu0")
+        want = read_ppm(os.path.join(ROOT, "build/v5/rldemo_host.ppm"))[2]
+        got = region(ppm, 0, 0, 640, 400)
+        bad = [i // 3 for i in range(0, len(want), 3) if want[i:i + 3] != got[i:i + 3]]
+        assert not bad, (f"{len(bad)} of {len(want) // 3} pixels differ from the host render; "
+                         f"first at (x={bad[0] % 640}, y={bad[0] // 640})")
+        assert g.wait("app exit code: 0", 30, mark) and "nimrl: ok" in g.text(mark), g.text(mark)[-300:]
+        results.append(("nim-raylib", True, "draw commands played by the Nim executor == the host render, all 256,000 pixels"))
+        for mode in ("bad", "heap"):
+            mark = len(g.out)
+            g.type("nimrl " + mode)
+            assert g.wait("app exit code: 0", 60, mark) and f"nimrl: {mode} ok" in g.text(mark), g.text(mark)[-600:]
+        mark = len(g.out)
+        g.type("nimrl crash")
+        assert g.wait("app exit code: 1", 30, mark), g.text(mark)[-600:]
+        text = g.text(mark)
+        assert "index 6 not in 0 .. 2" in text and "FAIL" not in text, "no message for a failed bounds check: " + text[-600:]
+        assert "NimixOS" in g.run("version"), "shell dead after nimrl"
+        results.append(("nim-raylib-errors", True, "bad commands refused, heap steady, a bounds error ends only the program"))
+    except Exception as e:                     # noqa: BLE001
+        results.append(("nim-raylib", False, str(e)))
+    finally:
+        g.close()
+    return results
+
+
 def test_raylib_keys(tmp, iso, bios) -> list:
     """V5c: keyboard input into raylib. Real key events injected through QEMU (the
     virtio keyboard) reach the program as raylib key codes and characters, move a
@@ -724,6 +765,7 @@ def test_abi_hostile(tmp, iso, bios) -> list:
     g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
     try:
         try:
+            g.run("leaker hang", until="App spawned")  # a bystander: abifuzz tries to kill every program by its number
             mark = len(g.out)
             g.type("abifuzz")
             done = g.wait("app exit code", 90, mark)
@@ -741,6 +783,18 @@ def test_abi_hostile(tmp, iso, bios) -> list:
         out = g.run("version")
         if "NimixOS" not in out:
             results.append(("abi-hostile-alive", False, "shell dead after abifuzz: " + out[-300:]))
+        try:
+            def bystander():
+                return re.search(r"^\s*(\d+)\b.*leaker", g.run("ps", until="app exit code"), re.M)
+            victim = bystander()
+            assert victim, "abifuzz killed another program"
+            assert "Usage" in g.run("kill " + victim.group(1) + "x"), "kill took something that is not a number"
+            assert "no such program" in g.run("kill 99999"), "kill of a program that does not exist"
+            assert "killed" in g.run("kill " + victim.group(1)), "the shell could not kill it"
+            assert not bystander(), "killed, but still listed"
+            results.append(("kill", True, "a program cannot kill another one; the shell can"))
+        except Exception as e:                 # noqa: BLE001
+            results.append(("kill", False, str(e)))
     finally:
         g.close()
     return results
@@ -824,6 +878,106 @@ def test_spawn(tmp, iso, bios) -> list:
     return results
 
 
+def test_self_grant(tmp, iso, bios) -> list:
+    """A program with no manifest tries to write one, to rewrite system.pol and to replace a program. Every
+    write is refused, an ordinary file still works, and its second start is granted nothing."""
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
+    try:
+        for start in ("first", "second"):
+            mark = len(g.out)
+            g.type("selfgrant")
+            done = g.wait("selfgrant: all refused", 40, mark) or g.wait("selfgrant: FAILED", 1, mark)
+            out = g.text(mark)
+            assert done and "selfgrant: all refused" in out, f"{start} start: " + out[-700:]
+            assert "launcher: selfgrant.elf grants: none" in out, f"{start} start was granted something: " + out[-700:]
+        return [("self-grant", True, "a program cannot write its manifest, the policy or a program; still no grants on restart")]
+    except Exception as e:                     # noqa: BLE001
+        return [("self-grant", False, str(e))]
+    finally:
+        g.close()
+
+
+def test_leaks(tmp, iso, bios) -> list:
+    """Programs that exit, crash or are killed leave nothing behind. `leaktest` runs one that takes everything
+    72 times and compares every shared table after each. The totals it prints first are compared across the
+    dispatcher and spawn tests too: what those programs leave shows as a difference."""
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
+
+    def leaktest():
+        mark = len(g.out)
+        g.type("leaktest")
+        done = g.wait("leaktest-kernel: finished", 150, mark)
+        fails = [l for l in g.text(mark).splitlines() if "FAIL" in l]
+        assert done and not fails, "\n".join(fails[:12]) or "leaktest did not finish: " + g.text(mark)[-700:]
+        return re.search(r"leaktest-kernel: in use:(.*)", g.text(mark)).group(1).strip()
+
+    try:
+        first = leaktest()
+        for cmd, ok in (("dispatchtest", "dispatchtest-kernel: ok"), ("spawntest parent", "spawntest: child ok")):
+            mark = len(g.out)
+            g.type(cmd)
+            assert g.wait(ok, 90, mark), f"{cmd}: " + g.text(mark)[-500:]
+        time.sleep(2.0)                        # the last of them exit
+        again = leaktest()
+        assert again == first, f"the dispatcher or spawn test left something:\n  before {first}\n  after  {again}"
+        return [("leaks", True, "144 programs exited, crashed or were killed holding everything; every table came back")]
+    except Exception as e:                     # noqa: BLE001
+        return [("leaks", False, str(e))]
+    finally:
+        g.close()
+
+
+def test_channel_hog(tmp, iso, bios) -> list:
+    """Two programs take every message channel they can get. Others still start, and still get the ones they need."""
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
+    try:
+        took = []
+        for _ in range(2):
+            mark = len(g.out)
+            g.type("leaker hog")
+            assert g.wait("leaker: hog took", 30, mark), g.text(mark)[-500:]
+            time.sleep(0.3)
+            took.append(int(re.search(r"hog took (\d+)", g.text(mark)).group(1)))
+        mark = len(g.out)
+        g.type("leaker exit")                  # needs six channels
+        assert g.wait("app exit code: 0", 30, mark) and "FAIL" not in g.text(mark), f"hogs took {took}: " + g.text(mark)[-400:]
+        assert took[0] > 20, "the hog got too few for this to prove anything"
+        return [("channel-hog", True, f"two programs took {took[0]} and {took[1]} of 64 channels; the next one still got its six")]
+    except Exception as e:                     # noqa: BLE001
+        return [("channel-hog", False, str(e))]
+    finally:
+        g.close()
+
+
+def test_slow_disk(tmp, iso, bios) -> list:
+    """The host's disk stops answering, then comes back. While it is stuck a program fails to load, loudly; the
+    driver resets the device, so afterwards the same program loads and runs (it used to stay broken until reboot,
+    each request being matched with the previous one's answer)."""
+    def throttle(bps):
+        g.qmp.execute("block_set_io_throttle", device="d0", bps=bps, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+
+    def load(want, timeout):
+        mark = len(g.out)
+        g.type("isotest own")
+        assert g.wait(want, timeout, mark), f"no '{want}': " + g.text(mark)[-700:]
+
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
+    try:
+        load("isotest: own region and buffer ok", 30)
+        throttle(1)                            # one byte a second: a 512-byte sector never arrives in time
+        mark = len(g.out)
+        load("no such program", 60)            # the shell gave up on every name it tries
+        assert "virtio-blk: device reset after a timeout" in g.text(mark), "no reset: " + g.text(mark)[-700:]
+        throttle(0)
+        for _ in range(3):
+            load("isotest: own region and buffer ok", 30)
+        return [("slow-disk", True, "a stuck disk fails loudly, is reset, and works again afterwards")]
+    except Exception as e:                     # noqa: BLE001
+        return [("slow-disk", False, str(e))]
+    finally:
+        g.close()
+
+
 def test_dispatcher(tmp, iso, bios) -> list:
     """K2: the dispatcher over handles. `dispatchtest` starts the dispatcher, a file server (serve-files),
     a hostile network server (serve-net, floods forged answers and session closes) and a client
@@ -843,7 +997,8 @@ def test_dispatcher(tmp, iso, bios) -> list:
             assert "KERNEL PANIC" not in out, "the kernel died: " + out[-800:]
             fails = [l for l in out.splitlines() if "dispclient: FAIL" in l or "dispatchtest-kernel: FAIL" in l]
             assert not fails, "\n".join(fails) + "\n" + out[-600:]
-            assert "dispclient: ok" in out, "the client did not finish: " + out[-900:]
+            assert "cdispclient: ok" in out, "the C client did not finish: " + out[-900:]
+            assert "\ndispclient: ok" in out.replace("\r", ""), "the Nim client did not finish: " + out[-900:]
             assert "launcher: dispclient.elf grants: dispatcher" in out, "client grants: " + out[-900:]
             assert "launcher: dispserver.elf grants: serve-files" in out, "server grants: " + out[-900:]
             assert "launcher: disprogue.elf grants: serve-net" in out, "rogue grants: " + out[-900:]
@@ -888,6 +1043,60 @@ def test_isolation(tmp, iso, bios) -> list:
         except Exception as e:                 # noqa: BLE001
             results.append(("isolation", False, str(e)))
         assert "NimixOS" in g.run("version"), "shell dead after isotest"
+    finally:
+        g.close()
+    return results
+
+
+def test_wake(tmp, iso, bios) -> list:
+    """A woken program runs at once. `hoptest` sends 1000 requests to another program while two more compute without
+    a pause; the kernel counts the ticks between each wake and the woken program running. Then the same for a wake
+    that comes from a device: real key presses for a program that waits on the keyboard, beside a busy one."""
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk", "input"))
+    results = []
+
+    try:
+        mark = len(g.out)
+        g.type("hoptest")
+        done = g.wait("hoptest: ok", 90, mark)
+        text = g.text(mark)
+        assert done, "a woken program waited, or hoptest did not finish: " + text[-600:]
+        line = re.search(r"hoptest: (\d+ round trips.*)", text).group(1).strip()
+        end = time.time() + 30
+        while g.text(mark).count("hoptest: spinner got") < 2 and time.time() < end: time.sleep(0.2)
+        got = [int(n) for n in re.findall(r"spinner got (\d+) rounds", g.text(mark))]
+        assert len(got) == 2 and min(got) > 0, f"a busy program was starved: {got}"
+        results.append(("wake", True, line))
+        mark = len(g.out)
+        g.type("hoptest keys")
+        assert g.wait("hoptest: press", 30, mark), g.text(mark)[-600:]
+        for i in range(1, 11):
+            g.qmp.send_key("a")
+            assert g.wait(f"hoptest: key {i}", 15, mark), g.text(mark)[-600:]
+            time.sleep(0.1)                    # it must be waiting again, not catching up
+        done = g.wait("hoptest: keys ok", 20, mark)
+        assert done, "a program woken by a key press waited: " + g.text(mark)[-600:]
+        results.append(("wake-device", True, re.search(r"hoptest: (10 keys.*)", g.text(mark)).group(1).strip()))
+        time.sleep(1.0)                        # its busy program ends
+        mark = len(g.out)
+        g.type("hoptest nap")
+        done = g.wait("hoptest: nap ok", 60, mark)
+        assert done, "a 2 ms sleep waited for the tick: " + g.text(mark)[-600:]
+        results.append(("nap", True, re.search(r"hoptest: (\d+ naps.*)", g.text(mark)).group(1).strip()))
+        assert g.wait("hoptest: spinner got", 30, mark, times=2), g.text(mark)[-600:]
+        mark = len(g.out)
+        g.type("hoptest thieves")
+        assert g.wait("hoptest: spinner got", 60, mark) and g.wait("hoptest: thief got", 30, mark, times=2), g.text(mark)[-600:]
+        text = g.text(mark)
+        honest = int(re.search(r"spinner got (\d+)", text).group(1))
+        thief = [int(n) for n in re.findall(r"thief got (\d+)", text)]
+        stops = int(re.search(r"stopped (\d+) times", text).group(1))
+        # Its turn is every third one, and at least half of it is left: a sixth. An eighth, to be safe.
+        assert honest * 8 >= honest + sum(thief), f"two napping programs starved a third: it got {honest} rounds, they {thief}"
+        assert stops > 0, "no program reached the limit, so this proves nothing"
+        results.append(("nap-thieves", True, f"honest program {honest} rounds, thieves {thief}, stopped {stops} times"))
+    except Exception as e:                     # noqa: BLE001
+        results.append(("wake", False, str(e)))
     finally:
         g.close()
     return results
@@ -952,6 +1161,228 @@ def test_display_isolation(tmp, iso, bios) -> list:
     finally:
         g.close()
     return results
+
+
+def test_sound_port(tmp, iso, bios) -> list:
+    """The speaker belongs to the one program that was given it. soundthief (no manifest) gets nothing, also through the
+    retired system calls. A holder that ends with a full queue leaves an empty one. The recording is the clean tone."""
+    wav = os.path.join(tmp, "port.wav")
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk", "snd"), wav=wav)
+    try:
+        def step(cmd, done):
+            mark = len(g.out)
+            g.type(cmd)
+            assert g.wait(done, 40, mark), f"{cmd}: no '{done}': " + g.text(mark)[-900:]
+            assert g.wait("app exit code", 10, mark), f"{cmd} did not end: " + g.text(mark)[-600:]
+            return g.text(mark)
+        out = step("soundthief", "soundthief: refused")
+        assert "launcher: soundthief.elf grants: none" in out, "it was granted something: " + out[-600:]
+        out = step("soundtest cut", "soundtest: cut")
+        assert "launcher: soundtest.elf grants: sound" in out, "grants: " + out[-600:]
+        step("soundtest", "soundtest: ok")
+        step("soundthief", "soundthief: refused")      # also after a program has had it
+    except Exception as e:                     # noqa: BLE001
+        return [("sound-port", False, str(e))]
+    finally:
+        g.close()
+    try:
+        heard = check_snd(wav)
+        assert int(heard.split()[0]) == 43 * 1024, "not the whole tone: " + heard
+        return [("sound-port", True, "only the holder plays, its queue ends with it; recorded " + heard)]
+    except Exception as e:                     # noqa: BLE001
+        return [("sound-port", False, str(e))]
+
+
+def check_mix(wav):
+    """audioclient's two square waves. Every sample tells who was playing: low is +-6000 (sign changes every 50 frames),
+    high +-2000 (every 22). Nothing may be lost, repeated or changed, whatever gaps a slow machine puts between blocks."""
+    data = open(wav, "rb").read()
+    i = data.index(b"data") + 8
+    s = struct.unpack(f"<{(len(data) - i) // 2}h", data[i:i + (len(data) - i) // 4 * 4])
+    assert s[0::2] == s[1::2], "the two channels differ"
+    left = s[0::2]
+    strange = sorted(set(left) - {0, 2000, -2000, 4000, -4000, 6000, -6000, 8000, -8000})
+    assert not strange, f"samples nobody played: {strange[:10]}"
+    low = [1 if v > 0 else -1 for v in left if abs(v) >= 4000]
+    high = [1 if (abs(v) == 8000) == (v > 0) else -1 for v in left if abs(v) in (4000, 8000)]
+    high_all = [(1 if v > 0 else -1) if abs(v) == 2000 else 1 if (abs(v) == 8000) == (v > 0) else -1
+                for v in left if abs(v) in (2000, 4000, 8000)]
+    for name, got, frames, half in (("low", low, 132300, 50), ("high", high_all, 66000, 22)):
+        want = [1 if (k // half) % 2 == 0 else -1 for k in range(frames)]
+        assert len(got) == frames, f"{name}: {len(got)} frames of {frames}"
+        assert got == want, f"{name}: wrong from frame {next(k for k in range(frames) if got[k] != want[k])} on"
+    assert len(high) > 20000, f"only {len(high)} frames were played together"
+    return f"{len(low)} and {len(high_all)} frames, {len(high)} of them together, none lost"
+
+
+def test_audio(tmp, iso, bios) -> list:
+    """V10: two programs play at the same time through the audio server while a third attacks it. A program without the
+    grant gets no session, and one that loses the right is silent at once. The recording must hold every sample of both."""
+    wav = os.path.join(tmp, "mix.wav")
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk", "snd"), wav=wav)
+    try:
+        mark = len(g.out)
+        g.type("audiotest")
+        done = g.wait("audiotest-kernel: ok", 150, mark)
+        out = g.text(mark)
+        fails = [l for l in out.splitlines() if "FAIL" in l]
+        assert done and not fails, "\n".join(fails[:12]) or "audiotest did not finish: " + out[-900:]
+        assert out.count("audioclient: done") == 5, "a program did not say that it was done: " + out[-900:]
+        assert "audio_server.elf grants: serve-audio sound" in out, "grants: " + out[-900:]
+        assert "NimixOS" in g.run("version"), "shell dead after audiotest"
+    except Exception as e:                     # noqa: BLE001
+        return [("audio-server", False, str(e))]
+    finally:
+        g.close()
+    try:
+        return [("audio-server", True, "two programs at once: " + check_mix(wav))]
+    except Exception as e:                     # noqa: BLE001
+        return [("audio-server", False, str(e))]
+
+
+def test_disk_port(tmp, iso, bios) -> list:
+    """M3: the raw disk belongs to the one program that was given it. disktest (manifest: grant disk) reads and writes
+    sectors, is refused everything outside the disk or its buffers, sees the kernel's file calls refused meanwhile, and
+    renames a file by editing the directory's raw bytes; afterwards the kernel must see the new name (it must not go on
+    with what it had cached). diskthief (no manifest) gets nothing. The host then checks the disk image itself."""
+    disk = os.path.join(tmp, "own-disk.img")       # its own copy: this test changes the disk
+    shutil.copyfile(os.path.join(ROOT, "disk.img"), disk)
+    with open(disk, "rb") as f:
+        f.seek(-512, 2)
+        last = f.read()
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",), disk=disk)
+    try:
+        def step(cmd, done, timeout=60):
+            mark = len(g.out)
+            g.type(cmd)
+            assert g.wait(done, timeout, mark), f"{cmd}: no '{done}': " + g.text(mark)[-900:]
+            g.wait("app exit code", 10, mark)
+            return g.text(mark)
+        out = step("diskthief", "diskthief: refused")
+        assert "launcher: diskthief.elf grants: none" in out, "it was granted something: " + out[-600:]
+        # while a program holds the disk, the kernel starts others from it, but not in the middle of a change
+        mark = len(g.out)
+        g.type("disktest hold")
+        assert g.wait("disktest: in the middle", 20, mark), "hold: " + g.text(mark)[-600:]
+        g.type("diskthief")
+        assert g.wait("the program is not started", 20, mark), "started in the middle of a change: " + g.text(mark)[-600:]
+        assert g.wait("disktest: settled", 20, mark), "hold: " + g.text(mark)[-600:]
+        assert "diskthief: refused" not in g.text(mark), "started in the middle of a change: " + g.text(mark)[-600:]
+        mark2 = len(g.out)
+        g.type("diskthief")
+        assert g.wait("diskthief: refused", 20, mark2), "not started after the change: " + g.text(mark2)[-600:]
+        assert "disktest: held" not in g.text(mark2), "too late to prove anything: the disk was free again"
+        assert g.wait("disktest: held", 20, mark2), "hold: " + g.text(mark)[-600:]
+        g.wait("app exit code", 10, mark2)
+        assert "notes.txt" in step("ls", "app exit code").lower(), "no notes.txt to begin with"
+        out = step("disktest", "disktest: ok")
+        assert "launcher: disktest.elf grants: disk" in out, "grants: " + out[-600:]
+        assert "the kernel's file code is refused" in out, "the kernel did not say that it stood aside: " + out[-600:]
+        names = step("ls", "app exit code").lower()
+        assert "moved.txt" in names and "notes.txt" not in names, "the kernel still sees the old directory: " + names[-900:]
+        listing = subprocess.run(["mdir", "-b", "-i", disk, "::"], capture_output=True, text=True).stdout.lower()
+        assert "moved.txt" in listing and "notes.txt" not in listing and "intruder" not in listing, "the image: " + listing[-600:]
+        with open(disk, "rb") as f:
+            f.seek(-512, 2)
+            assert f.read() == last, "the last sector was not restored"
+        out = step("disktest wipe", "disktest: wiped")    # also: the port came back and could be given again
+        assert "file code is refused" not in out, "a file call happened meanwhile, so this proves nothing: " + out[-600:]
+        step("ls", "no such program")              # with the old cache the kernel would go on as if nothing had happened
+        assert "NimixOS" in g.run("version"), "shell dead after disktest"
+        return [("disk-port", True, "only the holder reads and writes sectors, inside the disk and its buffers; the kernel stands aside, then sees the change")]
+    except Exception as e:                     # noqa: BLE001
+        return [("disk-port", False, str(e))]
+    finally:
+        g.close()
+
+
+def test_files(tmp, iso, bios) -> list:
+    """V2: files through the file server. The server (grants: serve-files, disk) is told by the launcher that
+    filesclient may read /docs and change /docs/out. A client asks while there is no server (unavailable), then reads, lists, copies a big
+    file, makes and removes things, tries to get out of its folders in every way we know, and lies about its buffers; a
+    hostile client floods the server at the same time and dies in the middle of a request. Then the server is killed: the
+    client is told, and the kernel has the disk back. The host prepares the disk and checks it afterwards."""
+    disk = os.path.join(tmp, "files-disk.img")
+    shutil.copyfile(os.path.join(ROOT, "disk.img"), disk)
+    big = os.urandom(150_001)
+    files = {"notes.txt": b"hello from the host\n", "big.bin": big, "secret.txt": b"not for programs\n"}
+    for name, data in files.items():
+        with open(os.path.join(tmp, name), "wb") as f:
+            f.write(data)
+
+    def mtool(*args):
+        r = subprocess.run(args, capture_output=True)
+        assert r.returncode == 0, f"{args}: {r.stderr.decode()[-300:]}"
+        return r.stdout
+
+    mtool("mmd", "-i", disk, "::docs", "::docs/out", "::docs2")
+    mtool("mcopy", "-i", disk, os.path.join(tmp, "notes.txt"), os.path.join(tmp, "big.bin"), "::docs/")
+    mtool("mcopy", "-i", disk, os.path.join(tmp, "secret.txt"), "::")
+    policy = mtool("mtype", "-i", disk, "::system.pol")
+    # the same program under another name is another program: nothing is approved for it
+    for ext in ("elf", "mf"):
+        copy = os.path.join(tmp, "other." + ext)
+        mtool("mcopy", "-n", "-i", disk, "::filesclient." + ext, copy)
+        mtool("mcopy", "-i", disk, copy, "::filesother." + ext)
+    fnv = 2166136261
+    for b in big:
+        fnv = ((fnv ^ b) * 16777619) & 0xFFFFFFFF
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",), disk=disk)
+    try:
+        mark = len(g.out)
+        g.type("filetest")
+        # while the server holds the disk and the client is copying, programs start all the same, from the shell and from a
+        # program, with their manifests
+        assert g.wait("files_server: ready", 60, mark), "the file server did not start: " + g.text(mark)[-900:]
+        g.type("spawntest parent")
+        done = g.wait("filesclient: all as expected", 90, mark) or g.wait("filesclient: FAILED", 1, mark)
+        g.wait("filesrogue: done", 30, mark)
+        g.wait("spawntest: child ok", 30, mark)
+        out = g.text(mark)
+        fails = [l for l in out.splitlines() if ": FAIL" in l]
+        assert done and not fails, "\n".join(fails) + "\n" + out[-900:]
+        assert "launcher: files_server.elf grants: serve-files disk" in out, "server grants: " + out[-900:]
+        assert "launcher: filesclient.elf grants: dispatcher" in out, "client grants: " + out[-900:]
+        assert f"big.bin {len(big)} bytes, sum {fnv:08x}" in out, f"wanted sum {fnv:08x}: " + out[-900:]
+        assert "list Fnotes.txt Fbig.bin Dout" in out or "Dout Fnotes.txt Fbig.bin" in out, "the list: " + out[-900:]
+        assert "filesrogue: done" in out, "the hostile client did not finish: " + out[-900:]
+        assert "spawntest: parent ok" in out and "spawntest: child ok" in out, "starting programs beside the server: " + out[-900:]
+        assert "launcher: spawntest.elf grants: spawn" in out, "its manifest was not read: " + out[-900:]
+        # and after many changes: the server must have said that the disk is whole again
+        mark = len(g.out)
+        g.type("diskthief")
+        assert g.wait("diskthief: refused", 30, mark), "no program starts after the server changed files: " + g.text(mark)[-900:]
+        # access taken away from a running program; another one lets go of the dispatcher to keep its session
+        mark = len(g.out)
+        g.type("filetest revoke")
+        done = g.wait("filetest-kernel: revoked", 60, mark)
+        out = g.text(mark)
+        fails = [l for l in out.splitlines() if ": FAIL" in l]
+        assert done and not fails, "revoke: " + "\n".join(fails) + "\n" + out[-900:]
+        assert "filesloses: ok" in out and "filesdodges: ok" in out and "filesasks: ok" in out, "revoke: " + out[-900:]
+        assert g.wait("dispatcher: a client is gone", 20, mark, times=2), "the dispatcher did not notice that programs left: " + g.text(mark)[-900:]
+        assert "filesclient: ok" not in out, "the other program lost its access too: " + out[-900:]
+        mark = len(g.out)
+        g.type("filetest stop")
+        assert g.wait("filetest-kernel: ok", 60, mark), "after the server died: " + g.text(mark)[-900:]
+        assert g.wait("filesclient: ok", 20, mark), "the client was not told: " + g.text(mark)[-900:]
+        assert g.wait("dispatcher: a server is gone", 20, mark), "the dispatcher did not notice: " + g.text(mark)[-900:]
+        mark = len(g.out)
+        g.type("ls")                               # the kernel has the disk back and can start programs from it
+        assert g.wait("app exit code", 30, mark) and "secret.txt" in g.text(mark), "ls: " + g.text(mark)[-600:]
+        assert "NimixOS" in g.run("version"), "shell dead after filetest"
+        g.close()
+        assert mtool("mtype", "-i", disk, "::docs/out/copy.bin") == big, "the copy on the disk differs"
+        assert mtool("mtype", "-i", disk, "::docs/notes.txt") == files["notes.txt"], "notes.txt was changed"
+        assert mtool("mtype", "-i", disk, "::secret.txt") == files["secret.txt"], "secret.txt was changed"
+        assert mtool("mtype", "-i", disk, "::system.pol") == policy, "the policy was changed"
+        left = mtool("mdir", "-b", "-i", disk, "::docs/out").decode().split()
+        assert left == ["::/docs/out/copy.bin"], f"left behind in /docs/out: {left}"
+        return [("files", True, "read, list, copy, make and remove through the file server; no way out of the allowed folders; lies about buffers refused; a dead server is reported")]
+    except Exception as e:                     # noqa: BLE001
+        return [("files", False, str(e))]
+    finally:
+        g.close()
 
 
 def test_stack_guard(tmp, iso, bios) -> list:
@@ -1041,15 +1472,25 @@ def main():
             results += test_display(tmp, a.iso, a.bios)
             results += test_display_modes(tmp, a.iso, a.bios)
             results += test_raylib(tmp, a.iso, a.bios)
+            results += test_nim_raylib(tmp, a.iso, a.bios)
             results += test_raylib_keys(tmp, a.iso, a.bios)
             results += test_raylib_mouse(tmp, a.iso, a.bios)
             results += test_abi_hostile(tmp, a.iso, a.bios)
             results += test_channels(tmp, a.iso, a.bios)
             results += test_isolation(tmp, a.iso, a.bios)
             results += test_spawn(tmp, a.iso, a.bios)
+            results += test_self_grant(tmp, a.iso, a.bios)
+            results += test_channel_hog(tmp, a.iso, a.bios)
+            results += test_slow_disk(tmp, a.iso, a.bios)
+            results += test_leaks(tmp, a.iso, a.bios)
             results += test_dispatcher(tmp, a.iso, a.bios)
+            results += test_wake(tmp, a.iso, a.bios)
             results += test_keyboard_isolation(tmp, a.iso, a.bios)
             results += test_display_isolation(tmp, a.iso, a.bios)
+            results += test_sound_port(tmp, a.iso, a.bios)
+            results += test_audio(tmp, a.iso, a.bios)
+            results += test_disk_port(tmp, a.iso, a.bios)
+            results += test_files(tmp, a.iso, a.bios)
             results += test_stack_guard(tmp, a.iso, a.bios)
             results += test_crashes(tmp, a.iso, a.bios, a.kernel)
     for name, ok, msg in results:

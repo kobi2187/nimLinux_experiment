@@ -14,33 +14,18 @@
 
 import ../../ipc/buffers/types
 import ../../ipc/buffers/state
-import ../../ipc/server_chan
 import ../../mm/region_allocator
 import ../../mm/memory_windows
 import ../../mm/user_window
 import ../../mm/addr_space
 import ../space/kspace
 import ../../kernel/process_table
-import ../../kernel/cap/capability as cap
 import ../../arch/x86_64/cpu_primitives
 import ../../core/log
-import ../abi/user_args
 
 const
   DefaultBudget = 32 * 1024 * 1024     ## bytes of arena per task
   Page = 4096'u64                      ## arena granule: one page, the unit of ownership
-
-type
-  BufMsgHandles* = object
-    ## Handles riding a message, as passed across the syscall boundary (the
-    ## gate has 4 argument registers). In: n, handle[i], mode[i] (TransferMode
-    ## ordinal). Out (recv): n, handle[i].
-    n*: uint32
-    handle*: array[MaxMsgFlights, uint32]
-    mode*: array[MaxMsgFlights, uint32]
-
-static: doAssert sizeof(BufMsgHandles) == BufMsgHandlesBytes,
-  "kernel/abi/user_args.nim checks BufMsgHandles pointers by this size"
 
 var
   gStore: BufStore
@@ -93,9 +78,6 @@ proc applyRights(t: int) =
 
 proc onSwitch(next: int) {.nimcall.} = applyRights(next)
 
-proc cancelFlights(m: var ServerMsg) {.nimcall.} =
-  for i in 0 ..< int(m.nFlights): discard gStore.bufCancel(m.flights[i])
-
 proc me(): int =
   ## The calling task, attached on first use.
   result = int(procTable.current)
@@ -104,9 +86,12 @@ proc me(): int =
 proc kbufInit*() =
   gStore.initStore(ArenaBase, int(Page), gArenaBlocks * int(BlockSize div Page))
   onTaskSwitch = onSwitch
-  onMsgDropped = cancelFlights
   gReady = true
   klogInt(llInfo, "buffers: arena ready, blocks=", int64(gArenaBlocks))   # 2 MB blocks; owned in 4 KB pages
+
+proc kbufUsage*(): tuple[buffers, inFlight, usedPages: int] =
+  ## What the arena holds right now (kernel/process/usage.nim).
+  (gStore.liveBuffers, gStore.inFlight, gStore.usedBlocks)
 
 proc kbufReleasePid*(pid: uint32) =
   ## Task cleanup: close everything the task holds (lends return, moves in
@@ -146,6 +131,14 @@ proc kbufReadable*(h: uint32; base: var uint64; size: var int): bool =
   applyRights(t)
   true
 
+proc kbufWritable*(h: uint32; base: var uint64; size: var int): bool =
+  ## Like kbufReadable, for services that write into the caller's buffer (a disk read): false for a buffer the caller
+  ## can only read (sealed, or lent to it for reading).
+  let t = me()
+  var w: bool
+  if gStore.bufMapAddr(t, BufHandle(h), base, w) != beOk or not w: return false
+  kbufReadable(h, base, size)
+
 proc kbufAccessible*(p, n: uint64; write: bool): bool =
   ## May the RUNNING task read (write) arena bytes [p, p+n)? Walks the runs its page tables currently
   ## carry. The kernel dereferences syscall arguments with supervisor rights, which ignore those page
@@ -166,6 +159,13 @@ proc kbufAccessible*(p, n: uint64; write: bool): bool =
         pg = run.first + run.count; found = true; break
     if not found: return false
   true
+
+proc abiBufSize*(h: uint32; write: int): int {.nimcall.} =
+  ## The buffer's size, if the caller may use it this way right now.
+  var base: uint64
+  var size: int
+  let ok = if write != 0: kbufWritable(h, base, size) else: kbufReadable(h, base, size)
+  if ok: size else: -1
 
 proc finish(e: BufError): int =
   ## Every state change of the caller takes effect before it runs again.
@@ -244,55 +244,3 @@ proc kbufForeignDeliver*(kind: uint8; id: int32; t: int; handle: var uint32): bo
 
 proc kbufForeignDrop*(kind: uint8; id: int32) {.nimcall.} =
   if kind == 1: kbufCancelFlight(id)
-
-proc abiBufMsgSend*(name: cstring; data: pointer; dataLen: int;
-                    hs: ptr BufMsgHandles): int {.nimcall.} =
-  ## Post a message to channel `name` carrying n handles. Each handle leaves
-  ## the caller now (move/lend/share); if the post fails every transfer is
-  ## cancelled. Returns 0, -1 (no such channel / full) or -ord(BufError).
-  let ch = serverChanFind(name)
-  if ch == nil: return -1
-  let n = if hs == nil: 0 else: int(hs.n)
-  if n > MaxMsgFlights or dataLen < 0 or dataLen > ServerMsgMaxLen:
-    return err(beTooManyHandles)
-  let t = me()
-  var msg = ServerMsg(len: uint16(dataLen))
-  if dataLen > 0: copyMem(addr msg.data[0], data, dataLen)
-  for i in 0 ..< n:
-    if hs.mode[i] > uint32(ord(tmShare)): return finish(beNoRight)   # tmTransit is not sendable
-    var f: InFlightId
-    let e = gStore.bufSend(t, BufHandle(hs.handle[i]), TransferMode(hs.mode[i]), f)
-    if e != beOk:
-      cancelFlights(msg)
-      return finish(e)
-    msg.flights[i] = int16(f)
-    msg.nFlights = uint8(i + 1)
-  if not serverChanPost(ch[], msg):
-    cancelFlights(msg)
-    discard finish(beOk)
-    return -1
-  finish(beOk)
-
-proc abiBufMsgRecv*(tok: uint64; buf: pointer; bufLen: int;
-                    hs: ptr BufMsgHandles): int {.nimcall.} =
-  ## Receive on the channel bound to `tok`, taking its handles into the
-  ## caller's table. Bytes written, -1 if empty, -3 if `tok` is not valid.
-  if not cap.capCheck(CapToken(tok), capIpc): return -3
-  let ch = serverChanFindByCap(tok)
-  if ch == nil: return -3
-  var m = serverChanRecv(ch[])
-  if not m.hasValue: return -1
-  let t = me()
-  var got = 0'u32
-  for i in 0 ..< int(m.value.nFlights):
-    var h: BufHandle
-    if hs != nil and gStore.bufDeliver(m.value.flights[i], t, false, h) == beOk:
-      hs.handle[got] = uint32(h)
-      inc got
-    else:
-      discard gStore.bufCancel(m.value.flights[i])   # no room: never duplicated
-  if hs != nil: hs.n = got
-  discard finish(beOk)
-  let k = min(bufLen, int(m.value.len))
-  if k > 0: copyMem(buf, addr m.value.data[0], k)
-  k

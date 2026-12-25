@@ -2730,3 +2730,372 @@ the Stage 2 round trip (Call in, Request out, Answer in, Reply out): about 400 n
 **Human (verbatim), answering the Awaiting item "judge the AGENTS.md revision from the Process log":** "verdict is good".
 **Taken as:** keep the 2026-11-15 revision; the item leaves the Awaiting list. The same message said "Do k2" (done, see the K2 entry)
 and "later on user decisions, u can do the demo": the user-switching questions stay OPEN, and I take the demo (a visible result) next.
+
+## 2026-12-24 — Roadmap rewritten; correcting the record on goal 6 and the disk timeout
+
+**Asked by the human:** organize vision, roadmap, task lists, dependency graph, milestones and impact, assess the current state, and
+explain the next dozen tasks. Result: `ROADMAP.md` (the June version is archived). The order and the milestones are my proposal.
+**Correction 1.** The unchecked file calls were listed only as scaffolding to replace later. In fact they undo the grants: the launcher reads
+`system.pol` and `NAME.mf` from the disk any program can write. Probe: a program started with `grants: none` wrote both files and was
+started the second time with `grants: spawn display input`.
+**Correction 2.** The virtio-blk timeout was recorded as "a program silently fails to load". It is worse: the queue stays one completion
+behind, so every later request fails until reboot. Probe: QMP throttle to 1 request/s, read, unthrottle, read again: `status=255`.
+**Order.** Both go first. Files come before windows by choice, not because the render server technically needs them.
+
+## 2026-12-24 — Human's ruling: file access is by user approval, remembered until revoked
+
+**Asked:** what may a program granted `files` touch: A its own folder, B everything except system files, C the folders its manifest names.
+**Human (verbatim):** "Since this os specializes safety, we go with user approvals (that are remembered until revoked)".
+**So:** none of the three; the user decides, per program, when it asks. This replaces two earlier lines: "no privilege prompts"
+(VISION, 2026-11-17) and, for files, "authority fixed at spawn, no revocation".
+**What follows from it (not choices):** the prompt belongs to the system, since a prompt a program can draw or answer is worthless;
+approvals belong to the active user's token set; system files are never offered (the foolish-user rule); a revoke must reach a running
+program, so the dispatcher needs to be able to revoke a session (left out of K2).
+**Still OPEN:** what one approval covers (file, folder, or the user picks); whether a "no" is remembered; whether approvals extend to the
+other grants (screen, keyboard, network). Nothing is built on any of these.
+
+## 2026-12-24 — Two defects fixed: self-given grants, and the disk that stayed broken
+
+**Self-given grants.** `abiFsWrite` now refuses programs, manifests and policy (`fs/protected_names.nim`, pure, host-tested). It is a
+filter on names, so it must read a path exactly as FatFs does (both separators, trailing dots, spaces and separators, control characters
+that end a path, 8.3 aliases). On the old kernel the test program got through with spellings a plain comparison would miss. A stopgap:
+the file syscalls do not know the caller, and reads stay open, until files move behind the file server.
+**The disk.** The wait is now 5 s of time instead of 5,000,000 loop turns. After it the driver resets the device and gives it an empty
+queue, so a late answer cannot be matched to the next request or written into a reused buffer. If the reset fails the disk is switched
+off visibly. No change to the frozen transport interface. Both QEMU tests fail on the previous kernel.
+**Cost:** a stuck disk blocks for 5 s per attempt, and the shell tries three names. No static memory added.
+**Built, not adopted:** both are under 100 lines inside our own modules.
+
+## 2026-12-24 — Human's ruling: one file approval covers the whole folder
+
+**Asked:** does approving a program for `/docs/notes.txt` cover A that file, B the whole `/docs` folder, or C whichever the user picks.
+**Human (verbatim):** "B is reasonable".
+**A consequence to handle when building it:** today every file, the system's included, sits in the root folder, so "the folder" of a root
+file would be the whole disk. The user's files need folders of their own first, and the root folder must not be offered.
+**Still OPEN:** whether reading and writing are one approval or two; whether a "no" is remembered; whether approvals extend to the screen,
+keyboard and network.
+
+## 2026-12-24 — Human's ruling: reading and changing are approved separately; apps can list what they need
+
+**Asked:** is approving a folder A one yes for reading and changing, or B asked separately.
+**Human (verbatim):** "B. Probably apps will have a file that details the permissions each needs , so asking is not the only way."
+**Taken as:** B is decided. The permission file is a direction ("probably"), and it fits what exists: `NAME.mf` already lists grants, and can
+gain lines naming a folder and read or change.
+**Still OPEN:** whether the user approves that list (once, at first start) or the list is enough by itself. Not assumed either way: the
+app's author writes the file, so the second reading would let an app decide its own access, short of what `system.pol` forbids.
+
+## 2026-12-24 — Correcting the record: killed programs were never cleaned up
+
+**What we believed:** S6 said buffers, display and input were released on death, and only handle tables were left to do.
+**What was true:** that held for exit and crash. `abiProcKillPid` marked the task dead first; the cleanup of handles and buffers looks for a
+live table entry, so it found none and did nothing. One kill left 6 channels (of 64), 4 buffers and 8 handles in the slot, and
+since the slot is reused, the next program would have started with a dead program's handles. Found by the new `leaktest`, on its first
+kill.
+**Fix:** release first, then kill, with interrupts off. A program can no longer kill itself through this call (it uses exit).
+**Second leak, same test:** `hsClose` reports a freed object and expects the caller to act on it; four kernel places discarded that, so the
+channel stayed. They use `chClose` now.
+**What would have caught it earlier:** a count of every shared table, checked around every way to end. `kernel/process/usage.nim` is that
+count; a new table is an enum value, and the `case` will not compile until it is counted.
+**Not tested:** the two paths where a start fails half way (same `chClose` change, by reading). **Static memory:** none added.
+
+## 2026-12-24 — Correcting the record: three old faults behind "flaky" device tests
+
+The gate failed once on `pointer` (microkernel). It was not a flaky test. The build from before that day's work failed too (4 of 60
+boots; the newer build 11 of 60).
+**1. A ghost interrupt killed every device interrupt until reboot.** When an interrupt line drops before the CPU has asked which one it
+was, the PIC reports line 15 with nothing behind it. We had no handler there, so the first chip was never acknowledged and lines 8..15
+stayed blocked: mouse, keyboard (virtio), network. Seen in QEMU's `info pic` (first chip `isr=04`, second `isr=00`).
+Fix: `picCheckGhost` in `drivers/pic.nim`; lines 7 and 15 have a handler from the start. A short stress run lost the mouse release in 17 of 50
+boots before, 0 of 52 after, with 15 ghosts arriving and handled. `devtest input` prints the count.
+**2. virtio-gpu had the bug fixed in virtio-blk the same week:** it gave up after a number of loop turns, and read every later answer one
+behind; a late answer was also written to a stack address no longer in use. Both drivers now wait through `drivers/virtio/virtio_wait.nim` (5 s
+of real time). After a timeout the GPU is reset and the display is off until reboot. That path is NOT tested: QEMU offers no way to stall
+the GPU.
+**3. The screen could differ from serial.** `putChar` did the screen copy and the serial byte in two steps; a task switch between them changed
+the order, or made the other program's characters skip the screen. Now one step with interrupts off. Evidence is the code plus 0 of 88
+mismatches (2 of 86 before), which alone would be too few to prove it.
+**Lesson:** when a fault is fixed in one driver, look for the same loop in the others. virtio-snd has it too (open, in BACKLOG); virtio-net does not.
+**Static memory:** 8 bytes.
+
+## 2026-12-24 — C header for the dispatcher (ROADMAP 4)
+
+**Built:** `libnimix/nimix_dispatch.h`, about 170 lines, for clients and servers. The numbers are generated from the Nim enums; the reading and
+writing is written by hand. Generating that part would need a description language, which the human ruled out for K1 ("keep simple
+machinery"). A MsgPack library for C was not taken: we accept five forms of it, strictly, and everything else must be refused.
+**How the two sides are kept equal:** `tests/test_dispatch_c.nim` links the C header into a Nim program and compares them directly: the same
+arguments give the same bytes, and about 40,000 damaged messages are judged alike. No vector file is needed. A fault put in on purpose
+showed that a too long body was not covered (in C that is a write past the array); that case is in the test now.
+**Changed on the way:** both sides now keep a handle only from a session message and close any other. Before, the Nim side kept the first handle of
+any message, so one attached to a bad message leaked.
+**Proven in QEMU:** `cdispclient` (C) runs in `dispatchtest` before the Nim client. **Static memory:** none in the kernel.
+**Found while checking the test:** Nim's compile cache does not see a changed C header, so the test first passed on a header with a fault put in.
+The headers' hash is now part of the compile flags. Any later test that compiles C from Nim needs the same.
+
+## 2026-12-24 — Correct the record: ROADMAP 4 was pushed broken for Nim programs
+
+**What happened:** `e7f3574` was reported as passing 47/47 device tests. GitHub got 45/47 (`leaks`, `dispatcher`). The local run had used a
+`dispclient.elf` built three hours before the change.
+**The bug:** `send(h, buf, encodeCall(buf, ...))` in `apps/nim/nimixos/dispatch_api.nim`. With `--mm:arc` Nim copies `buf` before `encodeCall` fills
+it, so every Nim client sent zeros. The encoder is now called in its own statement and `send` takes an `openArray`.
+**Why it was not seen here:** the Makefile rules for Nim programs listed only the main file, so a change in an imported file did not rebuild them.
+All Nim program rules now have `FORCE`, like the kernel (about 6 s for all of them); C programs also depend on headers in their own folder.
+**What would have caught it:** the host test compared the encoders, not the functions programs call. It does now. `make test` builds with refc, which
+does not copy here; `make test-asan` builds with arc, as the programs are, and fails on the bug.
+
+## 2026-12-24 — Disk port (ROADMAP 5, M3)
+
+**Built:** `ipc/ports/disk_port.nim` (info, read, write), `kernel/disk/disk.nim`, `libnimix/nimix_disk.h`, grant `disk`. Same pattern as the display:
+one holder, sectors travel in a buffer the caller owns. No outside code was looked for: it is a small layer over our own driver.
+**One user at a time:** the kernel's FAT code and a program both keep parts of the file system in memory, so using the disk together would
+destroy it. While a program holds the port, the kernel's file code is refused, one warning is logged, and no program can be started from
+disk. Accepted for now; it ends when the kernel loads programs through the file server (ROADMAP 6 must solve this: the file server will
+hold the disk all the time).
+**Limits:** at most 16 sectors per request, because the driver polls with interrupts off. No flush: the driver does not negotiate a write cache.
+**How strong the grant is:** the holder can change every file, `system.pol` included. `system.pol` allows it for the whole machine, so any
+program whose manifest asks for it gets it. Programs cannot write manifests, so today only the disk image's maker decides. This must
+be narrowed before apps can be installed.
+**Checked by breaking it:** four protections were removed one at a time (forgetting the cache, standing aside, bounds, sealed buffers) and
+`test_disk_port` failed each time. Without the sealed-buffer check the kernel itself crashes. The cache case first went unnoticed,
+because a refused file call also empties the cache; `disktest wipe` was added for it.
+**Cost:** 4.5 KB static memory (the port's event queue, unused for a disk, as for the display), 4 KB code.
+**Correct the record:** the C tests of the libnimix headers (`tests/libnimix/test_*.c`) were not run by any make target or by CI, though the headers
+said "host-tested". They all passed when run, and `make test` now runs them with ASan and UBSan.
+
+## 2026-12-24 — File server behind the dispatcher (ROADMAP 6a, V2)
+
+**Built:** `servers/files/`: paths and folder rules (`file_path.nim`), messages (`file_wire.nim`), FatFs over the disk port (`fat.nim`,
+`diskio_port.c`), the ring-3 program. FatFs is the copy we already have; nothing new was taken in.
+**Paths are refused, never repaired.** `..`, `\`, `:`, control characters, trailing dots and spaces, and names outside ASCII are refused, because
+FatFs reads several of them as something else than we checked. Consequence: files with accented or non-Latin names cannot be opened
+through this server until FatFs is set to UTF-8.
+**Who may use what is NOT decided here.** The server takes folder rules as its start argument ("read:/docs change:/docs/out") and applies them to every
+session. Without an argument nobody may touch anything. The approval store (ROADMAP 14) will supply them per program. Programs,
+manifests and `system.pol` can never be changed through it, whatever the rules say.
+**New syscall `nimixBufSize(handle, write)`:** a server that is lent a buffer had no way to learn its size or whether it may write to it. Believing
+the sender lets any client crash the server.
+**Found by the test:** the dispatcher read its clients before its servers, so it opened a session with a server that had just died. Servers now go
+first. A server can still die right after a session is opened, so the promise to a client is: refused at once, or `unavailable` at the first request.
+**Checked by breaking it:** without the rule check, with the client's word for the buffer size, and without returning buffers, `test_files` fails
+each time. The path rules are compared with a model of how FatFs reads a path, over 300,000 random paths.
+**Limits:** one request at a time per server, 30 sessions, whole requests block the others; no open files, so nothing is left half done between
+requests; new files get a fixed date (no clock wired in). While it runs, no program can be started from disk (solved in the next entry).
+**Cost:** no new static memory in the kernel beyond the shell test's few handles.
+
+## 2026-12-24 — Starting programs while the file server holds the disk (ROADMAP 6b)
+
+**Changes the plan.** The plan was that the kernel loads programs through the file server. Instead the kernel reads them itself, read-only.
+**Why not through the server:** the kernel would have to wait for a program in the middle of a system call, and needs its own reader anyway to start
+the server and to go on when the server dies. It would not be safer: whoever holds the disk can already change every program on it.
+**The danger in reading beside another user:** FatFs adds a cluster to a folder on the disk before it clears it. For a moment the folder contains
+old file contents, which a program could have written to look like a manifest. So the holder says when the file system is whole (`koSettled`, sent
+by the file server after each change), and the kernel starts nothing between a write and that message. It waits up to 2 s, then refuses.
+**Also needed:** the cache is dropped before each file, and a file is read with interrupts off, so the holder changes nothing meanwhile.
+**Costs:** interrupts stay off while a program is read (they already did for programs started by programs). A holder that never says "settled"
+stops programs from starting; it could wipe the disk anyway. After a disk error during a change nothing starts until a later change succeeds.
+**What it does not give:** the goal "no file system code in the kernel" (R7) moves further away; the kernel keeps FAT for reading.
+**Checked by breaking it:** ignoring the unsettled state fails `test_disk_port`; a server that never says it fails `test_files` (the first version of
+that test missed it, because it started its program before the first change). Not tested: dropping the cache before each read.
+**Cost:** 32 bytes static memory, 240 bytes of code.
+
+## 2026-12-24 — Taking a service away from a running program (ROADMAP 13)
+
+**How:** the launcher gives each program a number that is never used twice and tells the dispatcher. `khRevoke(pid, service)` sends that number on
+the registration channel, which only the kernel holds. The dispatcher refuses the program's waiting and new requests and tells the server to end
+its sessions. No new system call: only the kernel can revoke today.
+**The server ends the session, not the kernel.** The other way was a kernel object that cuts a channel from outside. It would protect nothing more: a
+server that wants to go on serving a program can always do so. So a server must be trusted with what it serves, as it already is.
+**It takes away a whole service.** Taking away one folder is a change of the program's folder rules and belongs to task 14.
+**Not at the same instant.** The program may get a few more answers until the server has read the message. Nobody is told when it has taken effect;
+a "revoked" shown to a user would need that.
+**Holes closed on the way:** a program could close its dispatcher channel and keep its file session out of reach; a session number was used
+again at once, so a late message could end or hide the wrong session; the message to the server could be lost when its queue was full.
+**Checked by breaking it:** five faults in the library and one in the file server, all caught. The random test also plays servers that do not read.
+
+## 2026-12-24 — Correct the record: the dispatcher never noticed that anybody was gone
+
+**The bug (since K2):** channel status bit 0 is documented as "a message is waiting", but was also set when the peer had closed. The
+dispatcher took a peer for gone only when bit 0 was clear, so never. Dead programs stayed in its table (16 places, then every new program is
+refused), a dead server could not be replaced, and the dispatcher never slept again, because a closed channel ends every wait.
+**Why no test saw it:** the library test called `removeClient` directly, and the QEMU test never
+checked whether the dispatcher had noticed that its clients and servers had left.
+**Fix:** the bit means what it says (`chReadable`). `dispserver` had the same wrong check, so the meaning was the problem, not one caller.
+**Corrects the file server entry:** "the dispatcher read its clients before its servers" was a small part of that failure; this was the cause.
+**Also:** the file server's test had a step that was skipped in silence when it could not open a session. It fails loudly now, and it was that step
+that would have shown that closed sessions were never reported.
+
+## 2026-12-24 — The approval store, as a library (ROADMAP 14, first part)
+
+**What:** `servers/files/approvals.nim`. One approval is a program file, a folder, and read or change. It gives the folder rules the file server
+already understands. Nothing uses it yet. Built: under 250 lines behind our own boundary, nothing to adopt. A store is about 25 KB, not allocated anywhere yet.
+**Mine, all easy to change:**
+- A program is its file on the disk (`/paint.elf`), not a name it tells us. No ring-3 program can write such files.
+- The root folder is refused. So a program can never be approved for a file that sits directly in the root folder: the user's files need folders.
+- Revoking `/docs/out` while `/docs` is approved answers "still allowed", so that nobody is told a program is out when it is not.
+- One mistake in the saved text and the whole text counts as empty: the user is asked again. A text cut off inside a line is refused, because
+  half of `/docs/out` is `/docs`, which is more.
+- 64 folders over all programs, 8 for one program.
+**Left open on purpose:** it records only a yes, because whether a "no" is remembered is not decided. It names no file on the disk, because where a
+user's approvals are kept belongs to the open question about users. It does not care who says yes, the prompt or a permission list.
+**Checked:** a random test against a model, and eight faults put in by hand, all caught.
+**A test of task 13 was wrong:** it read the log the moment the kernel said "revoked" and missed the dispatcher's line, which comes when the
+dispatcher runs next. Seen once in six runs of the device suite. It now waits for each line.
+
+## 2026-12-24 — Each program has its own folders at the file server (ROADMAP 14, second part)
+
+**Before:** the file server got one set of rules as its start argument, the same for every program.
+**Now:** the launcher holds the approvals and sends the file server rules, "program 7 may read /docs", on a channel of its own. The file
+server knows nothing of users or approvals. The dispatcher names the same number when it opens a session.
+**Why a second channel and not through the dispatcher:** the dispatcher would have to carry folder names it has no use for, and every
+other server would see them.
+**Order:** a program's rules are sent before it runs, and the server reads them before it serves a session. A server that starts late, or again, is
+sent the rules of all running programs first and serves nobody until it has them.
+**When the server cannot be told** (it takes no message for two seconds) the launcher closes the channel and the server stops. Then no
+program has files until it is started again. That is the price of never having a revoke that did not arrive.
+**A program is the file it was started from.** A spelling the path rules refuse (a trailing dot, a short name) gets no folders.
+**Scaffolding:** the store sits in the kernel because the launcher and shell do; it moves with them. Only the test command `filetest` approves
+anything: nobody asks the user, and a restart forgets everything. Both wait for the human.
+**Memory:** 31 KB of static kernel memory (25 approvals, 6 running programs).
+**Checked by breaking it,** in QEMU: a server that ignores which program asks, a launcher that does not pass on a revoke, a server that
+ignores the closed channel: each fails `test_files`. By hand once: a server that stops reading its rules is stopped.
+
+## 2026-12-25 — No sending by name, no killing by number (ROADMAP 8)
+
+**Before:** any program could send a message to any server whose name it knew, take a free name itself, and end any other program by its
+number. **Now:** those nine calls refuse, for good. A program reaches the servers whose channel it was given, and the dispatcher.
+**Kill** is built into the shell. No program needs it, and a permission for it would be a new kind of grant that nobody has asked for.
+**What went with it,** because it could be reached no other way:
+- The old file server (`servers/fs`) and the ping demo. `servers/files` replaces the first.
+- The audio server's outer shell. It was in no Makefile and had never been compiled (it uses the Nim word `out` as a name). Its logic
+  and tests stay for V10.
+- `kernel/ipc/msgpack_chan.nim`, `ipc/sip_chan.nim`, `nimixos/memregion.nim` and the test of a copied synchronous call: no users left.
+**`cat`** was a WASM program that asked the old file server. It is an ELF program like `ls` now, and both use the old file calls until task 7.
+**The price:** a WASM program can print, read its arguments and use events, and nothing else. It gets channels with the WASM host (V8).
+The list of rights the WASM runner took is gone, because nothing depended on it any more.
+**Not touched:** event topics are still open to everybody (E1). The 64 global tokens (`kernel/cap/capability.nim`) are only used by the SASOS
+model's own channels and by `nimixGrantRegion`, whose tokens nothing accepts: next candidate for removal.
+**Memory:** 41 KB of static memory and 10 KB of code less.
+**Checked:** `abifuzz` tries every retired call and to kill every program by number while another program runs, which must survive. With the
+kill put back by hand, abifuzz ends itself and the test fails. `test_syscall_table` fails if a retired number reaches anything else.
+**Found:** `tests/test_shell.nim` is in no Makefile target and does not link on the host, so the shell's command parsing is only tested in QEMU.
+
+## 2026-12-25 — A woken program runs at once (ROADMAP 9)
+
+**Before:** the kernel switched programs only at the 10 ms tick. A program that waited kept the CPU, asleep, until the tick, and the one it
+had sent a message to waited its turn after that. **Now** the switch happens at the end of the syscall or interrupt that woke the program, and
+a program that waits gives the CPU away immediately.
+**Measured** (`hoptest`, QEMU): 1000 requests with their answers, beside two programs that compute without a pause: 17 ticks in all. With the
+new switches turned off: 8000. Real key presses: 0 ticks between the wake and the program running.
+**The rules** (`kernel/process_table.nim`, "Who runs next"; built, nothing fit: the scheduler is ours and this is about 80 lines):
+1. A woken program runs at once. What it interrupts goes on when it waits again.
+2. A tick always goes to the ring, in order, whoever was woken. Otherwise two programs waking each other would keep a third from running.
+3. A program whose turn came between two ticks keeps the CPU through the next one. Otherwise programs that go to sleep just before each tick
+   would leave the others only the crumbs.
+**Rejected:** putting the woken program at the front of the ring. Simple, but it breaks rule 2.
+**What it costs:** a program that sends many messages is interrupted at the first one if the receiver was waiting. A batch call
+(`nimixChanWriteBatch`) is one syscall and so one switch.
+**A program that sleeps** still wakes at a tick and waits for its turn (ROADMAP 10). The shell is part of the kernel: when it wakes a program
+it goes on until it waits itself.
+**Found, a wrong belief:** the timer's switch routine (`preemptiveSwitch`) did not save the registers that a C function must preserve. It worked
+only because of the code the compiler happened to make for its one caller, and crashed as soon as there was a second. `contextSwitch`, which
+saves them, was there all along and unused; it is now the only one.
+**Checked:** `tests/test_sched_order.nim` plays 300 random mixes of programs that try to keep the CPU, and breaking each rule makes it fail;
+`hoptest` fails with the new switches off; `fault int`: a program that raises the kernel's switch interrupt itself is ended.
+**Memory:** under 1 KB.
+
+## 2026-12-25 — Sleeping until a moment (ROADMAP 10)
+
+**What:** `nimixWaitUntil(items, n, moment)`: wait for messages until a moment on the clock programs already read (the time page). With n = 0
+it only sleeps. One new syscall; `nanosleep` uses it. A moment, not a length: a program that draws every 16.7 ms says when the next frame is
+due, and small delays do not add up.
+**How:** the CPU's own one-shot timer (`drivers/lapic.nim`) rings at the next moment anybody sleeps until. The 10 ms tick stays what it was.
+**Rejected:** a faster tick (1 ms: ten times the interrupts for everybody, and still not on time), and using the old timer chip for both (its
+tick would then drift). Built, nothing fit: the driver is 100 lines of our own registers.
+**The danger:** a program that naps for a microsecond again and again would wake "on time" in the middle of every other program's turn and
+take it. **The limit (mine, two constants in `kernel/process_table.nim`):** a program woken by the clock may use 2 ms per tick of others'
+turns, all such programs together 5 ms. What it wakes meanwhile runs on its account. It is the same for every program. A program that needs more, on
+time, is the open question "who may ask for urgent service"; nothing here decides it.
+**Measured** (`hoptest`, QEMU, beside two busy programs): 100 sleeps of 2 ms in about 220 ms, none early; with ticks 1000 ms. Against two such
+nappers the honest program keeps its turns and they are stopped at the limit.
+**Changed with it:** the rule that a turn begun just before a tick survives that tick now also holds when somebody cuts in.
+**Checked:** `tests/test_sched_order.nim` now plays with real time and nappers; eight ways of breaking the rules make it fail. A ninth (choosing
+a program that has no time left) does not, and does not matter: it is stopped at once. With the timer switched off by hand, sleeps end at a tick and
+everything else works.
+**Not tried:** real hardware, and QEMU with KVM (not available here). A CPU whose APIC is in the newer x2APIC mode gets no fine timer.
+**Memory:** 4 KB static, 8 KB code.
+
+## 2026-12-25 — Nim, picolibc and raylib in one program (ROADMAP 11, V6-0, decision D6)
+
+**Question:** can the render server be written in Nim, reusing the executor tested on the host (`bridge/rl_server.nim`), or does it have to be
+rewritten in C? **Answer: Nim.** `apps/nim/nimrl` plays the `rldemo` scene, recorded as draw commands, and the screen equals the host
+render in all 256,000 pixels. Cut-off or invalid commands are refused; strings and sequences live on picolibc's malloc and do not leak; a failed
+bounds check ends the program with a message and exit code 1.
+**How:** `--os:any -d:useMalloc --panics:on`, linked like the C programs (Makefile, `nimrl.elf`). It is 85 KB larger than `rldemo`.
+**Not shown by it:** a server with clients, or speed. The commands are made and played in one process.
+**Not run:** `make test-v7` (RUI through the bridge): its submodule `vendor/naylib` is not checked out here, and CI does not run it. `bridge/rl_c.nim`
+changed only by a `when`; `make test-p0`, which compiles the same file, passes.
+
+**Correct the record: failed checks in the kernel did not say which check.** Nim prints nothing for a failed check with `--os:any`; a program must
+install a hook. The kernel had none, so its panic said "fatal runtime error, see above" with nothing above, only addresses.
+`kernel/init/panicoverride.nim`, written for this, was never used (Nim reads it for `--os:standalone` only) and is removed. `core/failed_check.nim`
+prints the message now. The `crash-panic` test had looked only for the heading; it asks for the message now, and fails on the old kernel.
+
+## 2026-12-25 — The window compositor (ROADMAP 12, decision D9)
+
+**What:** `gfx/compositor.nim`, a pure library: windows open, move, change order, are drawn into; once per frame it says which rectangles to
+paint and from which window. Every pixel at most once; a change nobody can see costs nothing.
+**Built, not adopted:** pixman's regions (what X and Wayland use) are C, allocate, and would still need the window order on top. This is 250
+lines without allocation.
+**Fixed sizes:** 32 windows, 32 dirty rectangles (more are joined: some pixels too many, never too few). About 1 KB per compositor, in the
+server, nothing in the kernel.
+**Left out:** see-through windows, shadows, copying pixels when a window moves.
+**Checked:** `tests/test_compositor.nim` compares random layouts with a full repaint, pixel for pixel (it paints about an eighth of the pixels);
+15 planted bugs are all caught. Found by reading it again: a window at the far end of the number range made it stop with a range error; fixed, tested.
+**Not connected:** no program uses it until the render server exists.
+
+## 2026-12-25 — An app's permission list: still open
+
+**Asked (2026-12-24):** when an app's permission file lists the folders it needs, does the user approve the list once (A), or is the list
+enough (B)? **Human, 2026-12-25:** "I don't know yet, continue on other fronts". So neither is built; the prompt and saving approvals wait.
+
+## 2026-12-25 — Channels have an owner, and a limit
+
+**Problem:** one program could take all 64 message channels, and then no other program could start (the launcher needs one).
+**Rule (mine, `chMayCreate` in `ipc/handles/channel.nim`):** a channel counts for the program that created it. When that one ends, it counts for
+whoever keeps it alive, so letting helper programs create them does not get around the limit. A program may create one more only while it would
+own no more than stay free: alone it gets 32, a second one 16, and nobody gets the last. No number to tune per program.
+The kernel's own calls do not ask, because it must be able to start programs.
+**Limits:** many programs together can still leave very few free. Handles (256 per program) and kernel objects (1024 in all) are not divided this way.
+**Checked:** host tests, also random ones (every live channel counts for a live program). In QEMU two programs took 32 and 16 and the next one still got
+its six; without the check they take 64 and it gets none. **Memory:** 2 bytes per channel end.
+
+## 2026-12-25 — The speaker needs permission
+
+**Problem:** two system calls let every program play sound, and the device read the samples straight from the program's memory, even after
+the program had ended and the memory belonged to somebody else.
+**Now:** a sound port, built like the disk port: `grant sound` in the manifest, `allow sound` in `system.pol`, one holder at a time. The samples are
+copied into the driver's memory (84 KB of DMA pages, taken at boot from memory above 16 MB, nothing in the kernel image).
+System calls 26 and 27 are retired; nothing but the fuzz test used them.
+**Built, no survey:** a small piece in the shape the other ports have.
+**What a program must know:** the device can drop the very last block, so a sound ends with one block of silence.
+**The driver** gave up after 10 million loop turns and went on using the queue. It now waits 5 s, resets the device, and refuses sound until reboot.
+**Checked:** `sound-port` test: the thief gets nothing, also through the old calls; a holder that ends with a full queue leaves an empty one;
+the recording is the whole tone although the program scribbles over its buffer after each play. Without the copy, and without
+the clean-up, the test fails. Two kernels with a device made deaf on purpose, at boot and later: sound goes off, the rest runs on.
+**Also retired:** system call 21 (`grantRegion`), whose tokens nothing accepted. `capGrantRegion` in `kernel/cap/capability.nim` now has only tests as callers.
+**Removed:** `tests/test_shell.nim`, which no target built and which did not link. The shell's command parsing is tested in QEMU only.
+
+## 2026-12-25 — The audio server (V10, first part)
+
+**What:** `servers/audio`, a ring-3 program that holds the sound port and plays for all others at once. A program needs `grant audio`, opens a session
+through the dispatcher, and sends buffers of samples (44100 Hz, two channels, 16 bit; nothing else). It can set its volume, drop what is waiting, and ask how much is.
+**Samples are copied into the server, not kept in the program's buffer.** The plan said "session ring" (shared memory), and holding lent buffers would
+save a copy. But a program can have only 32 buffers, so one greedy client could use up the server's. The copy is 176 KB per second and program.
+**The server never waits for a program.** `play` takes what fits and says how much that was; the program sends the rest later.
+**Delay:** four blocks (93 ms) wait at the speaker, against gaps when the server is late. A game will want less; that needs the open question "who may
+ask for urgent service". Everybody plays at normal urgency now.
+**Built, not adopted:** miniaudio can mix too, but it brings its own threads and device layer; adding samples is 20 lines. It is still the plan for raylib, as a client.
+**Limits:** 16 sessions for all, 4 per program, so four programs can take them all. A program that ends takes its waiting sound with it.
+**Checked:** in the recording of two programs playing together, beside an attacker, every sample is right and none is missing. Taking the right away ends the
+session; without the grant there is none. Ten of eleven planted bugs are caught. Not caught: leaving out the closing block of silence.
+**Removed:** `servers/media/audio_logic.nim` and its test: written in June for a design with regions and pids, used by nothing.
+**Memory:** 512 KB in the server's own region, nothing in the kernel.

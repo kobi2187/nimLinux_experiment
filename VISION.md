@@ -86,7 +86,8 @@ without changing it. Details: `docs/proposals/core_design.md`, `capabilities.md`
   separated as modules in the code; no physical separation mechanism is required between kernel-space
   modules.
 - **Capabilities are static separation**, not dynamic policy: per-task handle tables (the Zircon/seL4
-  model), authority fixed at spawn by a policy, no revocation tree. This is what stops cross-app data
+  model), authority fixed at spawn by a policy, no revocation tree (exception since 2026-12-24: file access the user
+  approves while the program runs, and can revoke; see "Identity and authority"). This is what stops cross-app data
   theft, keylogging and malware.
 - **Libraries stand on their own.** Every module is useful whichever of the three kernel models
   results; a model is a composition.
@@ -120,8 +121,14 @@ without changing it. Details: `docs/proposals/core_design.md`, `capabilities.md`
   proves who logs in (both on STATE.md's Awaiting list).
 - **A foolish user must not be able to mess up the system; otherwise keep it simple (human, 2026-11-17).** A
   person's token set never includes the system's own authority (the root handles, the system files, the
-  policy files), so a careless user can damage only their own things. No account hierarchy, no privilege
-  prompts, no per-file permission bits: the constraint is what the user's tokens do not contain.
+  policy files), so a careless user can damage only their own things. No account hierarchy, no per-file
+  permission bits: the constraint is what the user's tokens do not contain. (This line also said "no privilege
+  prompts"; the next one replaces that.)
+- **The user approves file access, and the approval is remembered until revoked (human, 2026-12-24).** Said as: "Since
+  this os specializes safety, we go with user approvals (that are remembered until revoked)". An approval adds a token to
+  that user's set for that program. It is never offered for the system's own files. One approval covers the
+  file's whole folder (human, 2026-12-24: "B is reasonable"). Reading and changing are
+  separate approvals, and an app can also list what it needs in a file (human, same date).
 
 - **Wire formats (human, 2026-11-24).** Services use MsgPack (a formal, known format). Device ports keep our fixed packed
   records: interrupt-context messages cannot allocate. A new port that is not hot starts from MsgPack.

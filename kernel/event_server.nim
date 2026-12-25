@@ -53,6 +53,10 @@ proc fillTopic(dst: var array[MaxTopicLen, char], src: cstring) =
       break
     dst[i] = src[i]
 
+proc eventLiveSubscriptions*(): int =
+  for i in 0 ..< subCount:
+    if subscriptions[i].active: inc result
+
 proc eventSubscribe*(topic: cstring; owner: uint32 = 0): EventToken =
   ## Register interest in a topic. Returns an EventToken for polling.
   ## Returns EventToken(0) (invalid) if the subscriber table is full.

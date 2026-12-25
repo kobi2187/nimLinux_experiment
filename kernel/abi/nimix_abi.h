@@ -41,7 +41,7 @@ unsigned long long nimixUptimeSecs(void);
 /* "YYYY-MM-DD HH:MM:SS\n" from the RTC into buf (>= 20 bytes); bytes, or <0. */
 int   nimixWallClock(void* buf, int len);
 /* Whole-file access by path through the VFS (the interim, ambient-path ABI that
- * fs_server will replace with lent buffers, BACKLOG B10).
+ * the file server, servers/files, replaces: ROADMAP 7).
  * Read: bytes read (the whole file, never partial); -2 if the file exists but
  * is larger than len (retry with more room); -1 for any other failure.
  * Write: 0 or <0.
@@ -56,6 +56,10 @@ void* nimixBufMap(unsigned int handle);
 int   nimixBufClose(unsigned int handle);
 int   nimixBufSeal(unsigned int handle);
 int   nimixBufReturn(unsigned int handle);
+/* How big a buffer is, if you may read it (write = 0) or write it (write = 1) right now; < 0 otherwise. Whoever is
+ * handed a buffer must ask before touching it: the sender's word for its size, or for what is allowed, is not to be
+ * trusted, and touching memory you may not use kills your program. */
+int   nimixBufSize(unsigned int handle, int write);
 
 /* ── The display is a device PORT (docs/proposals/device_ports.md) ──────────────
  * Syscalls 37-40 (nimixDisplayInfo/Present/Modes/SetMode) are retired. A program draws only if its manifest
@@ -101,14 +105,18 @@ int nimixChanWrite(NimixHandle h, const void* data, int len, const NimixSendList
 int nimixChanRead(NimixHandle h, void* buf, int cap, NimixChanInfo* info);
 int nimixHandleClose(NimixHandle h);
 int nimixHandleDup(NimixHandle h, unsigned rights);    /* the new handle, or < 0 */
-int nimixChanStatus(NimixHandle h);                    /* bit 0 readable, bit 1 peer closed */
+int nimixChanStatus(NimixHandle h);                    /* bit 0: a message is waiting; bit 1: the peer has closed (what it sent before can still be read) */
 
 /* Block until one of up to 32 channel ends is readable or its peer has closed, or `ticks` (PIT
  * ticks, 10 ms; 0xFFFFFFFF = forever) pass. `ready` is set per item (bit 0 readable, bit 1 peer
  * closed). Returns how many items are ready, 0 on timeout, or < 0. A waiting task uses no CPU: a
- * channel write or close wakes it, and it runs at the next scheduling tick. */
+ * channel write or close wakes it, and it runs at once. */
 typedef struct { NimixHandle handle; unsigned ready; } NimixWaitItem;
 int nimixWait(NimixWaitItem* items, int n, unsigned ticks);
+/* The same until a moment on the time page's clock (nanoseconds, nimix_now_ns), not a number of ticks. n = 0 only sleeps. It wakes at
+ * that moment even when others are busy, but can cut into their turns for only 2 ms in every 10. -1: this machine has no
+ * fine clock (use nimixWait). */
+int nimixWaitUntil(NimixWaitItem* items, int n, unsigned long long ns);
 
 /* Batches: a stream crosses as one call per burst. Records are packed back to back, each a 16-bit
  * little-endian length then that many bytes (<= 256). A channel is the session ring: there is no

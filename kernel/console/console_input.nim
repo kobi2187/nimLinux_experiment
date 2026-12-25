@@ -10,6 +10,7 @@ import ../../input/evdev_keymap
 import ../../ipc/ports/input_port
 import ../ports/kports
 import ../handles/khandles
+import ../task_switch
 import fb_console
 
 var
@@ -50,3 +51,4 @@ proc consoleGetChar*(): char =
     let k = keyEventChar()
     if k != NoChar: return char(k)
     fbConsoleFlush()
+    letOthersRun()

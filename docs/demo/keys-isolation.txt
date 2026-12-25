@@ -1,0 +1,15 @@
+[INFO]  launcher: rlkeys.elf grants: display input
+rlkeys: ready
+[INFO]  launcher: keylog.elf grants: none
+nimixos> rlkeys: key 72
+rlkeys: key 69
+rlkeys: key 76
+rlkeys: key 76
+rlkeys: key 79
+rlkeys: key 32
+rlkeys: key 79
+rlkeys: key 83
+rlkeys: key 81
+rlkeys: x=0 text="hello os" frames>0=1
+rlkeys: ok
+keylog: got nothing

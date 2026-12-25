@@ -9,14 +9,11 @@
 ##   Args are on the WASM stack (sp[0], sp[1], ...) as uint64.
 
 import ./wasm_build        # {.compile.} directives for wasm3 C sources
-import ./wasm_host         # CapSerial, CapIpc, etc.
 import ../core/log
 import ../core/serial
-import ../ipc/sip_chan
 import ../kernel/event_server
 import ../kernel/traits/event
 import ../drivers/pit      # pitTicks() for timeout
-import ../servers/ping_server  # pingServerTick() called in event_wait
 
 # ── wasm3 opaque types ────────────────────────────────────────────────────────
 
@@ -108,20 +105,6 @@ proc hostSerialWrite(rt: M3Runtime, ctx: pointer,
       defaultSerial.putChar(src[int(memPtr) + i])
   nil
 
-proc hostChanSend(rt: M3Runtime, ctx: pointer,
-                  sp: M3Stack, mem: pointer): pointer {.cdecl, exportc.} =
-  ## env.chan_send(name_ptr: i32, data_ptr: i32, data_len: i32)
-  let namePtr = uint32(sp[0])
-  let dataPtr = uint32(sp[1])
-  let dataLen = uint32(sp[2])
-  var size: uint32
-  let wasmMem = m3_GetMemory(rt, addr size, 0)
-  if wasmMem != nil and namePtr < size and dataPtr + dataLen <= size:
-    let name = cast[cstring](cast[uint64](wasmMem) + uint64(namePtr))
-    let data = cast[ptr byte](cast[uint64](wasmMem) + uint64(dataPtr))
-    discard sipChanSend(name, data, int(dataLen))
-  nil
-
 var gWasmArgs: array[128, char]   ## args for the next wasmRun (shell-set)
 var gWasmSubs: array[16, EventToken]   ## subscriptions of the running module
 var gWasmSubCount = 0
@@ -192,7 +175,6 @@ proc hostEventWait(rt: M3Runtime, ctx: pointer,
 
   let deadline = pitTicks() + 500  # 500 ticks @ 100Hz = 5 seconds
   while pitTicks() < deadline:
-    pingServerTick()
     let ev = eventPoll(token)
     if ev.isSome:
       let payload = ev.get().payload
@@ -222,13 +204,12 @@ type
 
 const WasmStackBytes = 64 * 1024   ## wasm3 value stack (8 KB was tight for Nim)
 
-proc runInRuntime(env: M3Env; rt: M3Runtime; wasmBytes: ptr byte; wasmLen: int;
-                  caps: openArray[uint64]): WasmResult
+proc runInRuntime(env: M3Env; rt: M3Runtime; wasmBytes: ptr byte; wasmLen: int): WasmResult
 
-proc wasmRun*(wasmBytes: ptr byte, wasmLen: int,
-              caps: openArray[uint64] = []): WasmResult =
+proc wasmRun*(wasmBytes: ptr byte, wasmLen: int): WasmResult =
   ## Load and run a WASM module from a byte array.
-  ## Binds only host functions whose capability is in `caps`.
+  ## It gets the host functions linked below and nothing else: no way to reach a server or a file. When WASM apps
+  ## need one, they get a channel handle like every other program.
   ## Calls _start() as the entry point. The runtime and environment are freed
   ## on every path (they leaked kernel heap on each launch before).
   let env = m3_NewEnvironment()
@@ -241,7 +222,7 @@ proc wasmRun*(wasmBytes: ptr byte, wasmLen: int,
     m3_FreeEnvironment(env)
     return wasmEnvError
   gRuntime = rt
-  result = runInRuntime(env, rt, wasmBytes, wasmLen, caps)
+  result = runInRuntime(env, rt, wasmBytes, wasmLen)
   gRuntime = M3Runtime(nil)
   for i in 0 ..< gWasmSubCount: eventUnsubscribe(gWasmSubs[i])
   gWasmSubCount = 0
@@ -249,8 +230,7 @@ proc wasmRun*(wasmBytes: ptr byte, wasmLen: int,
   m3_FreeEnvironment(env)
   wasmSetArgs(nil)
 
-proc runInRuntime(env: M3Env; rt: M3Runtime; wasmBytes: ptr byte; wasmLen: int;
-                  caps: openArray[uint64]): WasmResult =
+proc runInRuntime(env: M3Env; rt: M3Runtime; wasmBytes: ptr byte; wasmLen: int): WasmResult =
 
   var module: M3Module
   let parseErr = m3_ParseModule(env, addr module,
@@ -268,17 +248,11 @@ proc runInRuntime(env: M3Env; rt: M3Runtime; wasmBytes: ptr byte; wasmLen: int;
     return wasmLinkError
 
   # Link host functions after LoadModule
-  # Always available
   discard m3_LinkRawFunction(module, "env", "serial_write",    "v(ii)",  hostSerialWrite)
   discard m3_LinkRawFunction(module, "env", "sip_exit",        "v(i)",   hostSipExit)
   discard m3_LinkRawFunction(module, "env", "event_subscribe", "i(i)",   hostEventSubscribe)
   discard m3_LinkRawFunction(module, "env", "event_wait",      "i(iii)", hostEventWait)
   discard m3_LinkRawFunction(module, "env", "args_get",        "i(ii)",  hostArgsGet)
-  # Capability-gated
-  for c in caps:
-    if c == CapIpc:
-      discard m3_LinkRawFunction(module, "env", "chan_send", "v(iii)", hostChanSend)
-      break
 
   var startFn: M3Function
   var findErr = m3_FindFunction(addr startFn, rt, "_start")

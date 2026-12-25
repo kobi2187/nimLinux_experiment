@@ -13,24 +13,22 @@
 #include "nimix_port.h"
 
 /* the parts of the ABI the header leaves to Nim apps (see kernel/abi/nimix_abi_weak.c) */
-int   nimixChanSend(const char *name, const void *data, int len);
-int   nimixChanRecv(const char *name, void *buf, int len);
 void  nimixEventPublish(const char *topic, const void *data, int len);
+/* retired: anybody could send to a server by name (4, 5, 16, 17, 28, 29, 35, 36) or kill any program (12) */
+int nimixRetired4(const char *name, const void *data, int len);
+int nimixRetired5(const char *name, void *buf, int len);
+int nimixRetired12(unsigned pid);
+int nimixRetired16(const char *name, unsigned long long tok, const void *data, int len);
+int nimixRetired17(const char *server, const void *data, int len, void *reply);
+int nimixRetired28(const char *name);
+int nimixRetired29(unsigned long long tok, void *buf, int len);
+int nimixRetired35(const char *name, const void *data, int len, void *hs);
+int nimixRetired36(unsigned long long tok, void *buf, int len, void *hs);
 unsigned int nimixEventSubscribe(const char *topic);
 int   nimixEventPoll(unsigned int token, void *buf, int len);
 int   nimixProcList(void *buf, int len);
 int   nimixSchedStats(void *buf, int len);
-int   nimixProcKillPid(unsigned int pid);
-int   nimixCapSend(const char *name, unsigned long long tok, const void *data, int len);
-int   nimixChanCall(const char *server, const void *data, int dataLen, void *replyBuf, int replyBufLen);
 int   nimixSysInfo(void *buf, int len);
-unsigned long long nimixGrantRegion(int slot, unsigned int right);
-int   nimixSndPlay(const void *pcm, int len);
-int   nimixSndDrain(void);
-unsigned long long nimixChanCreate(const char *name);
-int   nimixCapRecv(unsigned long long tok, void *buf, int len);
-int   nimixBufMsgSend(const char *name, const void *data, int len, void *hs);
-int   nimixBufMsgRecv(unsigned long long tok, void *buf, int len, void *hs);
 
 static int fails, checks;
 static void chk(int ok, const char *what) {
@@ -54,10 +52,6 @@ int main(void) {
     for (int i = 0; i < nbad; i++) {
         void *p = bad[i];
         nimixWrite(p, 16);                                                 /* void: must not fault the kernel */
-        NEG(nimixChanSend("abifuzz", p, 8), "chanSend data");
-        NEG(nimixChanSend((const char *)p, "x", 1), "chanSend name");
-        NEG(nimixChanRecv("abifuzz", p, 8), "chanRecv buf");
-        NEG(nimixChanRecv((const char *)p, buf, 8), "chanRecv name");
         nimixEventPublish("abifuzz", p, 8);
         nimixEventPublish((const char *)p, "x", 1);
         NIL(nimixEventSubscribe((const char *)p), "eventSubscribe name");
@@ -71,20 +65,11 @@ int main(void) {
         NEG(nimixFsRead("/NOSUCH.TXT", p, 64), "fsRead buf");
         NEG(nimixFsWrite((const char *)p, buf, 8), "fsWrite path");
         NEG(nimixFsWrite("/FUZZ.TMP", p, 8), "fsWrite buf");
-        NEG(nimixCapSend((const char *)p, 1, "x", 1), "capSend name");
-        NEG(nimixCapSend("abifuzz", 1, p, 8), "capSend data");
-        NEG(nimixChanCall((const char *)p, "x", 1, buf, 8), "chanCall server");
-        NEG(nimixChanCall("abifuzz", p, 8, buf, 8), "chanCall data");
         NEG(nimixSysInfo(p, 64), "sysInfo");
         NEG(nimixWallClock(p, 64), "wallClock");
-        NEG(nimixSndPlay(p, 64), "sndPlay");
-        NIL(nimixChanCreate((const char *)p), "chanCreate name");
-        NEG(nimixCapRecv(1, p, 8), "capRecv");
-        NEG(nimixBufMsgSend((const char *)p, "x", 1, NULL), "bufMsgSend name");
-        NEG(nimixBufMsgSend("abifuzz", p, 8, NULL), "bufMsgSend data");
-        NEG(nimixBufMsgSend("abifuzz", "x", 1, p), "bufMsgSend handles");
-        NEG(nimixBufMsgRecv(1, p, 8, NULL), "bufMsgRecv buf");
-        NEG(nimixBufMsgRecv(1, buf, 8, p), "bufMsgRecv handles");
+        NEG(nimixWaitUntil(p, 1, 1), "waitUntil items");
+        NEG(nimixWaitUntil(p, -1, 1), "waitUntil negative count");
+        NEG(nimixWaitUntil(p, 0x20000001, 1), "waitUntil count that wraps");
         NEG(nimixPortCall(NIMIX_BOOTSTRAP_HANDLE, p, 12, 256), "portCall buf");
         NEG(nimixPortEvent(NIMIX_BOOTSTRAP_HANDLE, p, 256), "portEvent buf");
         NEG(nimixChanPair((NimixChanPair *)p), "chanPair request");
@@ -97,23 +82,18 @@ int main(void) {
     }
 
     /* unterminated and over-long names */
-    NEG(nimixChanSend(longname, "x", 1), "unterminated name (chanSend)");
     NEG(nimixFsRead(longname, buf, 64), "unterminated path (fsRead)");
-    NIL(nimixChanCreate(longname), "unterminated name (chanCreate)");
 
     /* sizes: negative, huge, wrapping */
     static const int sizes[] = { -1, -4096, 0x7FFFFFFF, 0x10000000, (int)0x80000000 };
     for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
         int n = sizes[i];
         nimixWrite(buf, n);
-        NEG(nimixChanSend("abifuzz", buf, n), "chanSend len");
-        NEG(nimixChanRecv("abifuzz", buf, n), "chanRecv len");
         NEG(nimixGetArgs(buf, n), "getArgs len");
         NEG(nimixFsRead("/NOSUCH.TXT", buf, n), "fsRead len");
         NEG(nimixFsWrite("/FUZZ.TMP", buf, n), "fsWrite len");
         NEG(nimixSysInfo(buf, n), "sysInfo len");
         NEG(nimixWallClock(buf, n), "wallClock len");
-        NEG(nimixSndPlay(buf, n), "sndPlay len");
         NEG(nimixPortCall(NIMIX_BOOTSTRAP_HANDLE, buf, n, n), "portCall len");
     }
 
@@ -132,16 +112,12 @@ int main(void) {
     NEG(nimixBufClose(0xFFFFFFFFu), "bufClose(stale)");
     NEG(nimixBufSeal(0xFFFFFFFFu), "bufSeal(stale)");
     NEG(nimixBufReturn(0xFFFFFFFFu), "bufReturn(stale)");
-    NIL(nimixGrantRegion(-1, 4), "grantRegion(slot -1)");
-    NIL(nimixGrantRegion(99999, 4), "grantRegion(slot 99999)");
-    NIL(nimixGrantRegion(0, 99), "grantRegion(right 99)");
-    NEG(nimixProcKillPid(0xFFFFFFFFu), "procKillPid(none)");
     NEG(nimixEventPoll(0, buf, 8), "eventPoll(token 0)");
     NEG(nimixEventPoll(0xFFFFFFFFu, buf, 8), "eventPoll(stale token)");
-    NEG(nimixCapRecv(0, buf, 8), "capRecv(token 0)");
-    NEG(nimixCapRecv(0xDEADBEEFDEADBEEFull, buf, 8), "capRecv(forged token)");
-    NEG(nimixCapSend("abifuzz", 0xDEADBEEFDEADBEEFull, "x", 1), "capSend(forged token)");
     NEG(nimixPortEvent(0xFFFFFFFFu, buf, 256), "portEvent(forged handle)");
+    NEG(nimixBufSize(0, 0), "bufSize(0)");
+    NEG(nimixBufSize(0xFFFFFFFFu, 0), "bufSize(forged handle)");
+    NEG(nimixBufSize(0xFFFFFFFFu, -1), "bufSize(forged handle, odd flag)");
     NEG(nimixPortCall(0xFFFFFFFFu, buf, 12, 256), "portCall(forged handle)");
     NEG(nimixPortCall(NIMIX_BOOTSTRAP_HANDLE, buf, 12, 256), "portCall(no port held)");
     /* handles: this program was started by the shell with none, so every value is foreign */
@@ -149,6 +125,17 @@ int main(void) {
     NEG(nimixChanStatus(0xFFFFFFFFu), "chanStatus(forged)");
     NEG(nimixHandleClose(0), "handleClose(0)");
     NEG(nimixHandleDup(0x10001u, 1), "handleDup(not held)");
+    /* the retired calls, with arguments that worked when they existed. Our own number is among the pids: if the
+     * kill still worked, this program would end here and never print "ok". */
+    for (unsigned pid = 1; pid <= 400; pid++) NEG(nimixRetired12(pid), "kill by number");
+    NEG(nimixRetired28("abifuzz-chan"), "create a named channel");
+    NEG(nimixRetired4("abifuzz-chan", "x", 1), "send by name");
+    NEG(nimixRetired5("abifuzz-chan", buf, 8), "receive by name");
+    NEG(nimixRetired16("abifuzz-chan", 1, "x", 1), "send by name with a token");
+    NEG(nimixRetired17("abifuzz-chan", "x", 1, buf), "call by name");
+    NEG(nimixRetired29(1, buf, 8), "receive by token");
+    NEG(nimixRetired35("abifuzz-chan", "x", 1, NULL), "send buffers by name");
+    NEG(nimixRetired36(1, buf, 8, NULL), "receive buffers by token");
     nimixSleep(0);
     nimixYield();
 
@@ -168,7 +155,6 @@ int main(void) {
         chk(nimixBufClose((unsigned)h) == 0, "close");
         NEG(nimixWallClock(ap, 64), "wallClock into a buffer we closed");
     }
-    chk(nimixChanCreate("abifuzz-chan") != 0, "chanCreate(own name) works (returns a token)");
 
     printf("abifuzz: %d checks, %d failed\n", checks, fails);
     if (!fails) printf("abifuzz: ok\n");

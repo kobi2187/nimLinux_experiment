@@ -13,10 +13,8 @@ import ../../kernel/driver_registry
 import ../../kernel/module_loader
 import ../../kernel/event_server
 import ../../mm/region_allocator
-import ../../ipc/server_chan
 import ../../kernel/cap/capability
 import ../../kernel/cap/cap_registry
-import ../../servers/ping_server
 import ../../drivers/virtio/virtio_net
 import ../../drivers/virtio/virtio_blk
 import ../../drivers/virtio/virtio_gpu
@@ -38,7 +36,10 @@ import ../../kernel/abi/task_cleanup
 import ../../kernel/abi/user_args_gate
 import ../../kernel/handles/khandles
 import ../ports/kports
+import ../task_switch
 import ../display/display
+import ../disk/disk
+import ../sound/sound
 import ../../kernel/space/kspace
 import ../buffers/kbuffers
 import ../../fs/fatfs
@@ -65,9 +66,28 @@ proc initInterrupts*() =
   discard initInterruptSystem(0x08'u16)
   klog(llInfo, "[SERVICES] ✓ Interrupt system ready")
 
+# PCI INTx lines are shared between devices: one dispatcher per line runs
+# every handler on it, then EOIs. (Registering per device would let the last
+# device silently replace the others' handler.)
+const MaxIrqShares = 4
+var gIrqHandlers: array[16, array[MaxIrqShares, proc() {.nimcall.}]]
+
+proc irqLineDispatch(line: int) =
+  if line in [7, 15] and picCheckGhost(uint8(line)): return
+  for h in gIrqHandlers[line]:
+    if h != nil: h()
+  picEoi(uint8(line))
+
+template lineEntry(n: static int): untyped =
+  proc(ctx: ptr ExceptionContext) {.nimcall.} = irqLineDispatch(n)
+
 proc initPIC*() =
-  ## Remap PIC to vectors 0x20-0x2F.
+  ## Remap PIC to vectors 0x20-0x2F. Lines 7 and 15 are handled from the start, whether or not a device uses them:
+  ## the PIC reports ghost interrupts there (drivers/pic.nim).
   picInit()
+  let im = getInterruptManager()
+  doAssert im.registerExceptionHandler(uint32(irqToVector(7)), lineEntry(7)).isOk, "line 7 already has a handler"
+  doAssert im.registerExceptionHandler(uint32(irqToVector(15)), lineEntry(15)).isOk, "line 15 already has a handler"
   klog(llInfo, "[SERVICES] ✓ PIC remapped to 0x20-0x2F")
 
 proc initTimers*() =
@@ -77,7 +97,7 @@ proc initTimers*() =
   if tscReady():
     if publishTimePage(tscClock()): klog(llInfo, "[TSC] ✓ time page published (apps read the clock without a syscall)")
     else: klog(llWarn, "[TSC] no time page window; apps use the coarse clock")
-  pitRegisterHandler()
+  taskSwitchInit()
   picUnmask(0)
   klog(llInfo, "[SERVICES] ✓ PIT: 100 Hz, IRQ0 wired")
 
@@ -116,20 +136,6 @@ proc initClock*() =
 # ═══════════════════════════════════════════════════════════════════════════
 # Stage 3: Drivers + I/O
 # ═══════════════════════════════════════════════════════════════════════════
-
-# PCI INTx lines are shared between devices: one dispatcher per line runs
-# every handler on it, then EOIs. (Registering per device would let the last
-# device silently replace the others' handler.)
-const MaxIrqShares = 4
-var gIrqHandlers: array[16, array[MaxIrqShares, proc() {.nimcall.}]]
-
-proc irqLineDispatch(line: int) =
-  for h in gIrqHandlers[line]:
-    if h != nil: h()
-  picEoi(uint8(line))
-
-template lineEntry(n: static int): untyped =
-  proc(ctx: ptr ExceptionContext) {.nimcall.} = irqLineDispatch(n)
 
 proc wirePciIrq(line: uint8; handler: proc() {.nimcall.}) =
   ## Add `handler` to the device IRQ `line` (shared-line safe).
@@ -217,15 +223,12 @@ proc initModules*() =
 # ═══════════════════════════════════════════════════════════════════════════
 
 proc initIPC*() =
-  ## Setup region allocator + ServerChan registry.
+  ## Setup the region allocator.
   regionAllocInit()
   let testHandle = regionAlloc(4096)
   assert regionValid(testHandle), "regionAlloc test failed"
   regionFree(testHandle)
   klog(llInfo, "[SERVICES] ✓ Region allocator verified")
-
-  serverChanRegistryInit()
-  klog(llInfo, "[SERVICES] ✓ ServerChan registry ready")
 
 proc initFilesystems*() =
   ## Register VFS drivers (mounting stays lazy, on first use). Order matters:
@@ -241,6 +244,7 @@ proc initSyscallGate*() =
   ## Wire ring-0 <-> ring-3 syscall dispatch, and the user-fault policy that
   ## comes with ring 3: a CPU fault in a user task kills that task (like exit)
   ## instead of halting the machine — kernel state is intact.
+  syscallDone = switchAfterSyscall               # a program woken by a call runs at the end of that call
   syscallArgsCheck = kernelUserArgsOk            # ring-3 pointer arguments must stay in the caller's memory
   syscallGateInit()
   ksInit()                                   # per-task address spaces (mm/addr_space) before any ring-3 task
@@ -248,18 +252,15 @@ proc initSyscallGate*() =
   khInit()                                   # handle tables and channels (ipc/handles)
   kportInit()                                # device ports (ipc/ports): the input port's module and binding
   displayInit()                              # the display device module behind the display port
+  diskInit(fsForget, fsReadWhole)                         # the disk device module behind the disk port
+  soundInit()                                # the speaker's device module behind the sound port
   userFaultKill   = abiKillFaultingTask
   userStackBounds = abiCurrentTaskBounds
   klog(llInfo, "[SERVICES] ✓ Syscall gate ready (ring 0<->3)")
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Stage 6: Boot Services (Ping, FS)
+# Stage 6: Disk
 # ═══════════════════════════════════════════════════════════════════════════
-
-proc initPingServer*() =
-  ## Spawn ping_server for IPC demo.
-  pingServerInit()
-  klog(llInfo, "[SERVICES] ✓ Ping server ready")
 
 proc mountFatDisk*(): bool =
   ## Mount FAT filesystem from disk.
@@ -313,7 +314,6 @@ proc initServices*() =
   # Stage 4
   klog(llInfo, "[SERVICES] Stage 4: IPC infrastructure")
   initIPC()
-  initPingServer()
 
   # Stage 5
   klog(llInfo, "[SERVICES] Stage 5: Syscall gate")

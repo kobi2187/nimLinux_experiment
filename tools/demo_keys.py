@@ -62,7 +62,7 @@ def main():
             verdict = g.wait("keylog: got nothing", 60, mark) or g.wait("keylog: LEAK", 1, mark)
             out = g.text(mark)
             lines = [l for l in out.splitlines()
-                     if l.startswith(("rlkeys:", "keylog:", "launcher: rlkeys", "launcher: keylog"))]
+                     if any(k in l for k in ("rlkeys: ", "keylog: ", "launcher: rlkeys", "launcher: keylog"))]
             open(os.path.join(a.out, "keys-isolation.txt"), "w").write("\n".join(lines) + "\n")
             print("\n".join(lines))
             assert verdict and "keylog: LEAK" not in out, "the keylogger saw something"

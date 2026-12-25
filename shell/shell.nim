@@ -13,11 +13,9 @@ import ../core/log
 import ../mm/physical_manager   # for PhysicalMemManager type
 import ../kernel/config          # for KernelModel, IsSasos, IsMicrokernel
 import ../runtime/wasm_runner
-import ../runtime/wasm_host     # CapIpc, CapEvents
 import ../runtime/elf_loader
 import ../fs/fatfs
 import ../apps/ping/ping_embedded
-import ../apps/pingpong/pingpong_embedded
 import ../kernel/abi/app_args
 import ../mm/user_window
 import devtest
@@ -27,6 +25,7 @@ import ../arch/x86_64/syscall_gate
 import ../mm/region_allocator
 import ../mm/sip_heap
 import ../kernel/process_table
+import ../kernel/task_switch
 import ../core/ptr_helpers
 import ../drivers/pci/pci_device
 import ../drivers/virtio/virtio_net
@@ -38,6 +37,11 @@ import ../kernel/handles/khandles
 import ../kernel/buffers/kbuffers
 import ../kernel/space/kspace
 import ../kernel/process/launcher
+import ../kernel/process/file_access
+from ../servers/dispatch/dispatch_reg import skFiles, skAudio
+import ../kernel/disk/disk
+import ../kernel/process/usage
+import ../kernel/abi/nimix_abi_proc     # procKillPid: the one way to kill a program
 import ../kernel/ports/kports
 import ../input/evdev_decode
 import ../ipc/ports/input_port
@@ -57,8 +61,8 @@ type
     scClear
     scModel
     scLoadPing      ## load ping — embedded WASM
-    scLoadPingpong  ## load pingpong — actor mailbox demo
     scMount         ## mount — mount FAT disk
+    scKill          ## kill <pid> — end a program; only the shell can
     scRun           ## run <file> — load WASM from disk and execute
     scExec          ## exec <file> — load ELF from disk and jump to entry
     scLspci         ## lspci — list PCI devices
@@ -67,6 +71,9 @@ type
     scDevtest       ## devtest <gpu|snd|net|input> — exercise a virtio device
     scChantest      ## chantest — handles and channels between this shell and a ring-3 program
     scIsotest       ## isotest — is one app's memory out of another running app's reach?
+    scFiletest      ## filetest / filetest stop — the file server, a client and a hostile client
+    scAudiotest     ## audiotest — the audio server, two programs playing at once, a hostile one and one without the grant
+    scLeaktest      ## leaktest — programs that exit, crash or are killed leave nothing behind
     scDispatchtest  ## dispatchtest — the dispatcher, a file service, a hostile server and a client that cheats
     scKeytest       ## keytest — only the program given the input port sees keys; a keylogger gets nothing
 
@@ -106,7 +113,6 @@ proc parseCommand*(buf: openArray[char], len: int): ShellCommand =
   if bufEq(buf, first, last, "dmesg"):     return scDmesg
   if bufEq(buf, first, last, "model"):     return scModel
   if bufEq(buf, first, last, "load ping"):      return scLoadPing
-  if bufEq(buf, first, last, "load pingpong"):  return scLoadPingpong
   if bufEq(buf, first, last, "mount"):   return scMount
   if bufEq(buf, first, last, "lspci"):   return scLspci
   if bufEq(buf, first, last, "netinfo"): return scNetinfo
@@ -116,11 +122,16 @@ proc parseCommand*(buf: openArray[char], len: int): ShellCommand =
   if bufEq(buf, first, last, "isotest"): return scIsotest
   if bufEq(buf, first, last, "keytest"): return scKeytest
   if bufEq(buf, first, last, "dispatchtest"): return scDispatchtest
+  if bufEq(buf, first, last, "leaktest"): return scLeaktest
+  if bufEq(buf, first, last, "audiotest"): return scAudiotest
+  if bufEq(buf, first, last, "filetest") or bufEq(buf, first, last, "filetest stop") or
+     bufEq(buf, first, last, "filetest revoke"): return scFiletest
   # "run <file>", "exec <file>", "kill <pid>" — prefix match
   if last - first >= 3 and buf[first] == 'r' and buf[first+1] == 'u' and
      buf[first+2] == 'n' and buf[first+3] == ' ':  return scRun
   if last - first >= 4 and buf[first] == 'e' and buf[first+1] == 'x' and
      buf[first+2] == 'e' and buf[first+3] == 'c' and buf[first+4] == ' ':  return scExec
+  if last - first >= 4 and bufEq(buf, first, first + 4, "kill ") or bufEq(buf, first, last, "kill"): return scKill
   scUnknown
 
 # ── Command implementations ────────────────────────────────────────────────
@@ -134,9 +145,9 @@ proc cmdHelp() =
   kprint("  model            - current kernel architecture model\n")
   kprint("  mount            - mount FAT disk\n")
   kprint("  load ping        - run embedded ping WASM app\n")
-  kprint("  load pingpong    - run embedded pingpong demo\n")
+  kprint("  kill <pid>       - end a program (ps shows the numbers)\n")
   kprint("  <name> [args]    - run name / name.elf (system, servers) / name.wasm (apps)\n")
-  kprint("                     e.g. ls /, ps, top, stats, kill <pid>, hello\n")
+  kprint("                     e.g. ls /, ps, top, stats, cat notes.txt, hello\n")
   kprint("  run <file.wasm>  - load and run WASM from disk\n")
   kprint("  exec <file.elf>  - load and execute ELF from disk\n")
   kprint("  lspci            - list PCI devices\n")
@@ -244,8 +255,7 @@ proc cmdRun(filename: cstring) =
     return
   kprintInt(int64(nbytes))
   kprint(" bytes read\n")
-  let caps = [CapIpc, CapEvents]
-  let r = wasmRun(cast[ptr byte](addr diskFileBuf[0]), nbytes, caps)
+  let r = wasmRun(cast[ptr byte](addr diskFileBuf[0]), nbytes)
   if r != wasmOk:
     kprint("WASM execution failed\n")
 
@@ -260,15 +270,9 @@ var gSpawnGrant*: Handle
   ## A handle of THIS (the spawner's) task to give the next spawned program as its bootstrap handle.
   ## runPieElf moves it into the child's table before the child can run (a spawn-time grant).
 
-proc fatReadFile(path: cstring; buf: ptr byte; cap: int): int {.nimcall.} =
-  if not fsMounted and not fsMount(): return -1
-  let (res, n) = fsReadInto(path, buf, cap)
-  if res != fOk: -1 else: n
-
 proc runPieElf(filename: cstring; dataBuf: ptr byte; nbytes: int; appArgs: cstring) =
   ## Start a PIE ELF as a ring-3 task (kernel/process/launcher). The shell is the one ambient
   ## authority: it holds the process right itself and grants a child only what `gSpawnGrant` names.
-  if imageReader == nil: imageReader = fatReadFile       # the launcher reads programs and manifests through the shell's file system
   let me = khMe()
   if gShellLauncher == NoHandle: gShellLauncher = khNewLauncher(me)
   var grants: array[SpawnGrantMax, Grant]
@@ -282,9 +286,11 @@ proc runPieElf(filename: cstring; dataBuf: ptr byte; nbytes: int; appArgs: cstri
   let pid = spawnPie(me, filename, dataBuf, nbytes, appArgs, grants.toOpenArray(0, nGrants - 1))
   if pid > 0 and gSpawnGrant != NoHandle: gSpawnGrant = NoHandle
   if pid < 0:
-    var d: Destroyed                            # the policy duplicates never reached a child: release them
-    for i in 0 ..< nPol: discard hsClose(gHs, me, fromPolicy[i].h, d)
+    # What the policy step made never reached a child: release it. chClose, not hsClose: closing the last handle of a
+    # channel end has to free the channel. A handle that did move to the child is no longer ours (crBadHandle).
+    for i in 0 ..< nPol: discard chClose(gHs, gCh, me, fromPolicy[i].h)
     kprint("spawn failed\n"); return
+  khIntroduced(gLastSlot, uint32(pid))
   gLastSpawnSlot = gLastSlot
   gLastSpawnRegion = gLastRegion
   kprint("App spawned in ring 3\n")
@@ -334,17 +340,28 @@ proc extractArg[N: static int](buf: openArray[char]; first, last, skip: int;
     dst[di] = buf[si]; inc di; inc si
   dst[di] = '\0'
 
+proc parsePid*(s: openArray[char]): uint32 =
+  ## The program number in `s` (NUL-terminated), or 0, which no program has: not a number, or too long to be one.
+  for i, c in s:
+    if c == '\0': return
+    if c notin {'0'..'9'} or i >= 9: return 0
+    result = result * 10 + uint32(ord(c) - ord('0'))
+
+proc cmdKill(arg: openArray[char]) =
+  ## Built into the shell, because nothing else may do it: there is no syscall that ends another program.
+  let pid = parsePid(arg)
+  if pid == 0: kprint("Usage: kill <pid>\n")
+  elif procKillPid(pid) == 0: kprint("killed\n")
+  else: kprint("kill: no such program (or it is this shell)\n")
+
 proc loadFile(name: cstring): int =
   ## Read a disk file into diskFileBuf without printing. Bytes read, or -1.
-  if not fsMounted and not fsMount(): return -1
-  let (res, n) = fsReadInto(name, cast[ptr byte](addr diskFileBuf[0]),
-                            diskFileBuf.len)
-  if res != fOk: -1 else: n
+  diskReadProgram(name, cast[ptr byte](addr diskFileBuf[0]), diskFileBuf.len)
 
 proc launchLoaded(name: cstring; nbytes: int; args: cstring) =
   ## Start what diskFileBuf holds, chosen by magic — not by extension:
   ## ELF  = system tool or server (its own ring-3 task),
-  ## WASM = regular app (sandboxed; only the capabilities it is given).
+  ## WASM = regular app (sandboxed; it reaches no server and no file).
   let p = cast[ptr UncheckedArray[byte]](addr diskFileBuf[0])
   if nbytes >= 4 and p[0] == 0x7f'u8 and p[1] == byte('E') and
      p[2] == byte('L') and p[3] == byte('F'):
@@ -353,9 +370,8 @@ proc launchLoaded(name: cstring; nbytes: int; args: cstring) =
     else: runExecElf(dataBuf, nbytes)
   elif nbytes >= 4 and p[0] == 0'u8 and p[1] == byte('a') and
        p[2] == byte('s') and p[3] == byte('m'):
-    let caps = [CapIpc, CapEvents]
     wasmSetArgs(args)
-    if wasmRun(cast[ptr byte](addr diskFileBuf[0]), nbytes, caps) != wasmOk:
+    if wasmRun(cast[ptr byte](addr diskFileBuf[0]), nbytes) != wasmOk:
       kprint("WASM execution failed\n")
   else:
     kprint("not an ELF or WASM file\n")
@@ -390,7 +406,7 @@ proc cmdUnknown(buf: openArray[char], first, last: int) =
       return
   kprint("Unknown command: '")
   for j in first..last: defaultSerial.putChar(buf[j])
-  kprint("' (no such program, .elf or .wasm)\n")
+  kprint("' (no such program, .elf or .wasm, or the disk could not be read)\n")
 
 # ── Shell input helpers ────────────────────────────────────────────────────
 
@@ -413,11 +429,6 @@ proc wasmLog(verb, label: string) =
 proc runWasm(label: string; data: ptr byte; len: int) =
   wasmLog("loading", label)
   if wasmRun(data, len) != wasmOk: wasmLog("error running", label)
-
-proc runWasmWithCaps(label: string; data: ptr byte; len: int) =
-  wasmLog("loading", label)
-  let caps = [CapIpc, CapEvents]
-  if wasmRun(data, len, caps) != wasmOk: wasmLog("error running", label)
 
 proc cmdChantest() =
   ## Plays the server of tests/qemu_devices.py `chan-*`: starts chantest.elf with ONE handle (its
@@ -450,7 +461,7 @@ proc cmdChantest() =
     while pitTicks() < deadline:
       let r = chRead(gHs, gCh, me, h, msg, len, badge, got, nGot)
       if r != crEmpty: return r
-      sti(); hlt()
+      waitForTick()
     crEmpty
   proc asStr(m: array[300, byte]; len: int): string =
     for i in 0 ..< len: result.add char(m[i])
@@ -464,7 +475,7 @@ proc cmdChantest() =
   proc sleepTicks(n: uint64) =
     let until = pitTicks() + n
     while pitTicks() < until:
-      sti(); hlt()
+      waitForTick()
   sleepTicks(100)                       # the child is blocked in its wait for about a second
   if chWrite(gHs, gCh, me, hA, bytesOf("hello")) != crOk: fail("write hello")
   if pollRead(hA, m, len, badge, got, nGot) != crOk or asStr(m, len) != "ping": fail("read ping")
@@ -544,7 +555,7 @@ proc cmdChantest() =
       while pitTicks() < waitUntil:
         rr = chReadEx(gHs, gCh, me, hA, m, len, badge, got, nGot, gotF, nGotF)
         if rr != crEmpty: break
-        sti(); hlt()
+        waitForTick()
       if rr != crOk or asStr(m, len) != "move" or nGotF != 1 or gotF[0].kind != 1:
         fail("read the moved buffer: result " & $ord(rr) & ", message '" & asStr(m, len) & "', buffers " & $nGotF)
       elif not kbufReadable(gotF[0].h, base, size): fail("the moved buffer is not ours to read")
@@ -565,7 +576,7 @@ proc cmdChantest() =
   # the child exits: its bootstrap handle goes with it, so we must see the peer close
   let deadline = pitTicks() + 600
   while not chPeerClosed(gHs, gCh, me, hA) and pitTicks() < deadline:
-    sti(); hlt()
+    waitForTick()
   if not chPeerClosed(gHs, gCh, me, hA): fail("no peer-closed after the child exited")
   else: kprint("chan-kernel: peer closed after exit ok\n")
   discard chClose(gHs, gCh, me, hA)
@@ -577,7 +588,7 @@ proc waitTaskGone(slot: int; pid: uint32; maxTicks: uint64): bool =
   let until = pitTicks() + maxTicks
   while pitTicks() < until:
     if not procTable.tasks[slot].used or procTable.tasks[slot].pid != pid: return true
-    sti(); hlt()
+    waitForTick()
   false
 
 proc launchProgram(name: cstring; args: cstring): tuple[slot: int, pid: uint32, region: int] =
@@ -615,7 +626,7 @@ proc cmdIsotest() =
   # wait for the victim to plant its secret (read from the kernel's own tables)
   var until = pitTicks() + 500
   while secret[] != Magic and pitTicks() < until:
-    sti(); hlt()
+    waitForTick()
   if secret[] != Magic: fail("the victim never planted its secret"); return
   kprint("isotest-kernel: victim alive, region at 0x"); kprint(hex(vbase)); kprint("\n")
 
@@ -669,7 +680,7 @@ proc cmdKeytest() =
   let c2 = launchProgram("keyclient.elf", "")          # the port is held by c1 now: this one is not given it
   if kportConsoleHolds(pkInput, me): fail("the console still holds the port after the launcher moved it")
   let settle = pitTicks() + 100                        # let the programs reach their read loops
-  while pitTicks() < settle: sti(); hlt()
+  while pitTicks() < settle: waitForTick()
   kportInject(EvKey, 30, 1); kportInject(EvKey, 30, 0)                        # a key, down and up
   kportInject(EvRel, 0, 5); kportInject(EvRel, 1, -2); kportInject(EvSyn, 0, 0)   # a mouse move
   kportInject(EvRel, 8, 1); kportInject(EvSyn, 0, 0)                          # a wheel click
@@ -707,17 +718,180 @@ proc cmdDispatchtest() =
   let rogue = launchProgram("disprogue.elf", "")
   if srv.slot < 0 or rogue.slot < 0: fail("the servers did not start")
   let settle = pitTicks() + 50
-  while pitTicks() < settle: sti(); hlt()
+  while pitTicks() < settle: waitForTick()
+  # the C client first: the Nim client stops the file server when it is done
+  let ccl = launchProgram("cdispclient.elf", "")
+  if ccl.slot < 0: fail("the C client did not start")
+  elif not waitTaskGone(ccl.slot, ccl.pid, 3000): fail("the C client did not finish")
   let cl = launchProgram("dispclient.elf", "")
   if cl.slot < 0: fail("the client did not start")
   elif not waitTaskGone(cl.slot, cl.pid, 3000): fail("the client did not finish")
   if srv.slot >= 0 and not waitTaskGone(srv.slot, srv.pid, 500): fail("the file server did not stop")
   if rogue.slot >= 0 and not waitTaskGone(rogue.slot, rogue.pid, 1500): fail("the hostile server did not finish")
-  discard procKill(disp.slot)
+  if procKillPid(disp.pid) != 0: fail("the dispatcher was already gone")
   khDispatcherRegistry(NoHandle)
-  var d: Destroyed
-  discard hsClose(gHs, me, regKept, d)
+  if chClose(gHs, gCh, me, regKept) != crOk: fail("the registration channel was already closed")
   if bad == 0: kprint("dispatchtest-kernel: ok\n")
+
+type Launched = tuple[slot: int, pid: uint32, region: int]
+var gFiletest: tuple[disp, server, client, rogue: Launched, reg: Handle]
+
+type FiletestStep = enum ftStart, ftRevoke, ftStop
+
+proc cmdFiletest(step: FiletestStep) =
+  ## `filetest` starts the dispatcher, two clients and then the file server (which takes the disk, so it is last);
+  ## `filetest revoke` takes files away from one running program, while another closes its dispatcher channel;
+  ## then a program that was never approved asks, is approved, and loses the approval, all while it runs;
+  ## `filetest stop` kills the server under the waiting client, starts another one and hangs up on it. Prints "filetest-kernel: ..." for tests/qemu_devices.py.
+  var bad = 0
+  proc fail(what: string) =
+    inc bad
+    kprint("filetest-kernel: FAIL "); kprint(what); kprint("\n")
+  let me = khMe()
+  proc prog(s: string): ProgramFile = doAssert parseProgram(s, result), s
+  proc dir(s: string): FilePath = doAssert parsePath(s, result), s
+  proc pause(ticks: uint64) =
+    let until = pitTicks() + ticks
+    while pitTicks() < until: waitForTick()
+  if step == ftStart:
+    if gFiletest.reg != NoHandle: fail("already running"); return
+    var regGiven: Handle
+    if chCreate(gHs, gCh, me, rtChannelDefault, rtChannelDefault, 0, 0, gFiletest.reg, regGiven) != crOk:
+      fail("no channel for the registration"); return
+    khDispatcherRegistry(gFiletest.reg)
+    discard faApprove(me, prog("/filesclient.elf"), dir("/docs"), needRead)      # in place of a user who says yes
+    discard faApprove(me, prog("/filesclient.elf"), dir("/docs/out"), needChange)
+    gSpawnGrant = regGiven
+    gFiletest.disp = launchProgram("dispatch_server.elf", "")
+    gFiletest.client = launchProgram("filesclient.elf", "")
+    gFiletest.rogue = launchProgram("filesclient.elf", "rogue")
+    let settle = pitTicks() + 50                      # the client asks once while there is no server
+    while pitTicks() < settle: waitForTick()
+    gFiletest.server = launchProgram("files_server.elf", "")
+    for p in [gFiletest.disp, gFiletest.client, gFiletest.rogue, gFiletest.server]:
+      if p.slot < 0: fail("a program did not start")
+    if bad == 0: kprint("filetest-kernel: started\n")
+    return
+  if gFiletest.reg == NoHandle: fail("not running"); return
+  if step == ftRevoke:
+    let loses = launchProgram("filesclient.elf", "loses")
+    let dodges = launchProgram("filesclient.elf", "dodges")
+    if loses.slot < 0 or dodges.slot < 0: fail("a program did not start"); return
+    let working = pitTicks() + 100                    # let it work for a second
+    while pitTicks() < working: waitForTick()
+    if khRevoke(me, 0xFFFFFF'u32, skFiles): fail("revoked from a program that does not exist")
+    if not khRevoke(me, loses.pid, skFiles): fail("the dispatcher was not told")
+    if not waitTaskGone(loses.slot, loses.pid, 1500): fail("the program that loses its access did not finish")
+    if not waitTaskGone(dodges.slot, dodges.pid, 1500): fail("the program that dodges did not finish")
+    let asks = launchProgram("filesother.elf", "asks")
+    if asks.slot < 0: fail("filesother.elf did not start"); return
+    pause(100)
+    if faApprove(me, prog("/filesother.elf"), dir("/docs"), needRead) != apAdded: fail("not approved")
+    pause(100)
+    if faRevoke(me, prog("/filesother.elf"), dir("/docs"), needRead) != rvRevoked: fail("not revoked")
+    if not waitTaskGone(asks.slot, asks.pid, 1500): fail("the program that asks did not finish")
+    if bad == 0: kprint("filetest-kernel: revoked\n")
+    return
+  if not waitTaskGone(gFiletest.rogue.slot, gFiletest.rogue.pid, 1000): fail("the hostile client did not finish")
+  if procKillPid(gFiletest.server.pid) != 0: fail("the file server was already gone")
+  if not waitTaskGone(gFiletest.client.slot, gFiletest.client.pid, 1000): fail("the client did not finish")
+  kportConsoleEnsure(me)                               # the dead server's disk is back
+  let again = launchProgram("files_server.elf", "")
+  if again.slot < 0: fail("the file server did not start again")
+  pause(100)
+  if waitTaskGone(again.slot, again.pid, 0) or not procTable.tasks[again.slot].used: fail("the second file server did not stay")
+  faHangUp(me)
+  if not waitTaskGone(again.slot, again.pid, 500): fail("the file server went on without anybody to tell it the rules")
+  if procKillPid(gFiletest.disp.pid) != 0: fail("the dispatcher was already gone")
+  khDispatcherRegistry(NoHandle)
+  if chClose(gHs, gCh, me, gFiletest.reg) != crOk: fail("the registration channel was already closed")
+  gFiletest.reg = NoHandle
+  if bad == 0: kprint("filetest-kernel: ok\n")
+
+proc cmdAudiotest() =
+  ## V10: the dispatcher, the audio server, and programs that play, attack, may not play, and lose the right to play. Then
+  ## the dispatcher ends, the server must follow, and the speaker must be back. Prints "audiotest-kernel: ..." for tests/qemu_devices.py.
+  var bad = 0
+  proc fail(what: string) =
+    inc bad
+    kprint("audiotest-kernel: FAIL "); kprint(what); kprint("\n")
+  let me = khMe()
+  proc pause(ticks: uint64) =
+    let until = pitTicks() + ticks
+    while pitTicks() < until: waitForTick()
+  var regKept, regGiven: Handle
+  if chCreate(gHs, gCh, me, rtChannelDefault, rtChannelDefault, 0, 0, regKept, regGiven) != crOk:
+    fail("no channel for the registration"); return
+  khDispatcherRegistry(regKept)
+  gSpawnGrant = regGiven                                  # the dispatcher's bootstrap handle
+  let disp = launchProgram("dispatch_server.elf", "")
+  if disp.slot < 0: fail("the dispatcher did not start"); return
+  let srv = launchProgram("audio_server.elf", "")
+  if srv.slot < 0: fail("the audio server did not start")
+  let low = launchProgram("audioclient.elf", "low")
+  let high = launchProgram("audioclient.elf", "high")
+  let rogue = launchProgram("audioclient.elf", "rogue")
+  let thief = launchProgram("audiothief.elf", "denied")
+  for p in [low, high, rogue, thief]:
+    if p.slot < 0: fail("a program did not start")
+    elif not waitTaskGone(p.slot, p.pid, 6000): fail("a program did not finish")
+  let loses = launchProgram("audioclient.elf", "loses")
+  if loses.slot < 0: fail("a program did not start")
+  else:
+    pause(100)                                            # let it play for a second
+    if not khRevoke(me, loses.pid, skAudio): fail("the dispatcher was not told")
+    if not waitTaskGone(loses.slot, loses.pid, 1500): fail("the program that loses its access did not finish")
+  pause(50)                                               # the speaker falls silent
+  if procKillPid(disp.pid) != 0: fail("the dispatcher was already gone")
+  if srv.slot >= 0 and not waitTaskGone(srv.slot, srv.pid, 500): fail("the audio server did not stop")
+  kportConsoleEnsure(me)
+  if not kportConsoleHolds(pkSound, me): fail("the speaker did not come back")
+  khDispatcherRegistry(NoHandle)
+  if chClose(gHs, gCh, me, regKept) != crOk: fail("the registration channel was already closed")
+  if bad == 0: kprint("audiotest-kernel: ok\n")
+
+proc cmdLeaktest() =
+  ## Start `leaker` over and over; it takes one of everything, then exits, crashes or waits to be killed. After
+  ## each one every shared table must be back where it was, and the dead program's slot must hold no handle
+  ## (the next program in that slot would inherit it). Prints "leaktest-kernel: ..." for tests/qemu_devices.py,
+  ## with the totals first, so that two runs around another test show what that test left behind.
+  const
+    Rounds = 24                          # x3 ways to end: more starts than tasks (32), regions (16) or channels (64) exist
+    LeakerChannels = 6                   # what leaker.c holds once it is ready
+  var bad = 0
+  let warm = launchProgram("leaker.elf", "exit")   # the first start ever creates the shell's own launch handle, once
+  if warm.slot >= 0 and not waitTaskGone(warm.slot, warm.pid, 1000): inc bad
+  let before = usageNow()
+  kprint("leaktest-kernel: in use:")
+  for r in Resource:
+    kprint(" "); kprint($r); kprint("="); kprintInt(before[r])
+  kprint("\n")
+  for how in [cstring("exit"), cstring("fault"), cstring("hang")]:
+    let badBefore = bad
+    for round in 1 .. Rounds:
+      if bad > badBefore: break          # the first leak of each kind of ending says it all
+      let p = launchProgram("leaker.elf", how)
+      if p.slot < 0:
+        inc bad; kprint("leaktest-kernel: FAIL leaker did not start\n"); break
+      if how[0] == 'h':
+        let until = pitTicks() + 500
+        while usageNow()[rsChannels] < before[rsChannels] + LeakerChannels and pitTicks() < until: waitForTick()
+        if usageNow()[rsChannels] < before[rsChannels] + LeakerChannels:
+          inc bad; kprint("leaktest-kernel: FAIL leaker never got ready\n")
+        for _ in 1 .. 3: waitForTick()  # it is asleep now, holding everything
+        if procKillPid(p.pid) != 0:
+          inc bad; kprint("leaktest-kernel: FAIL leaker was not there to kill\n")
+      elif not waitTaskGone(p.slot, p.pid, 1000):
+        inc bad; kprint("leaktest-kernel: FAIL leaker did not finish\n")
+      if hsHandleCount(gHs, p.slot) != 0:
+        inc bad; kprint("leaktest-kernel: FAIL a dead program's slot still holds handles after "); kprint($how); kprint("\n")
+      let after = usageNow()
+      for r in Resource:
+        if after[r] != before[r]:
+          inc bad
+          kprint("leaktest-kernel: FAIL after "); kprint($how); kprint(" round "); kprintInt(round); kprint(": ")
+          kprint($r); kprint(" "); kprintInt(before[r]); kprint(" -> "); kprintInt(after[r]); kprint("\n")
+  kprint(if bad == 0: "leaktest-kernel: finished, nothing left behind\n" else: "leaktest-kernel: finished, LEAKS\n")
 
 proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
                  first, last: int; physMgr: PhysicalMemManager) =
@@ -731,17 +905,23 @@ proc dispatchCmd(cmd: ShellCommand; buf: openArray[char];
   of scMount:       cmdMount()
   of scLoadPing:
     runWasm("ping",    cast[ptr byte](unsafeAddr pingWasm[0]),     pingWasm.len)
-  of scLoadPingpong:
-    runWasmWithCaps("pingpong", cast[ptr byte](unsafeAddr pingpongWasm[0]), pingpongWasm.len)
   of scLspci:  cmdLspci()
   of scChantest: cmdChantest()
   of scIsotest: cmdIsotest()
   of scKeytest: cmdKeytest()
   of scDispatchtest: cmdDispatchtest()
+  of scLeaktest: cmdLeaktest()
+  of scAudiotest: cmdAudiotest()
+  of scFiletest: cmdFiletest(if bufEq(buf, first, last, "filetest stop"): ftStop
+                             elif bufEq(buf, first, last, "filetest revoke"): ftRevoke
+                             else: ftStart)
   of scNetinfo: cmdNetinfo()
   of scDevtest:
     var dev: array[16, char]
     extractArg(buf, first, last, 7, dev); devtest(dev)
+  of scKill:
+    var arg: array[16, char]
+    extractArg(buf, first, last, 4, arg); cmdKill(arg)
   of scRun:
     var fname: array[128, char]
     extractArg(buf, first, last, 4, fname); cmdRun(cast[cstring](addr fname[0]))
@@ -770,7 +950,8 @@ proc printBanner() =
 
 proc runShell*(physMgr: PhysicalMemManager) =
   klog(llInfo, "Entering shell")
-  imageReader = fatReadFile                       # programs and manifests are read through this file system
+  imageReader = diskReadProgram                   # programs and manifests, whoever holds the disk
+  imageSettled = diskSettled
   printBanner()
   var inputBuf: array[InputMax, char]
   var inputLen = 0

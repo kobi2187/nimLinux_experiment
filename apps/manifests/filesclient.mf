@@ -1,0 +1,3 @@
+# filesclient: uses (and attacks) the file server
+grant dispatcher
+grant files

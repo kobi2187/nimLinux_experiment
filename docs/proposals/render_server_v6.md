@@ -285,6 +285,9 @@ has not been tried.
 draws one frame. If the spike fails, B, and the protocol is then specified in a shared table
 (`rl_protocol` generates the C header) so drift is checked by a test.
 
+**Answer of the spike (2026-12-25): yes, A.** `apps/nim/nimrl` is that program; its picture equals the host render pixel for
+pixel, 85 KB larger than the same scene in C. DECISIONS.md, "Nim, picolibc and raylib in one program".
+
 **Consequences.** A makes the protocol and the server one tested artifact; it adds the first
 Nim-with-libc ELF to the build (new flags, `-d:useMalloc` or a heap bridge to libnimix, `--mm:arc` with
 the arena heap). B keeps the build simple and doubles the decode logic. Either way the client library
@@ -371,6 +374,9 @@ result equals a full recomposite pixel for pixel. P0 showed rasterization domina
 above agree (94-96 %); the lever is drawing less. The compositor is a pure module (window stack,
 occlusion, per-window damage in, minimal screen damage out) host-tested with random window layouts
 against a naive reference, the same technique as the clock and keymap vectors.
+
+Built 2026-12-25 as `gfx/compositor.nim` (ROADMAP 12). Windows are opaque rectangles; shadows, rounded corners or see-through
+windows would need another rule.
 
 Consequences: occlusion math is the hardest part to get right and the cheapest to test; rlsw needs
 scissor per window; the present becomes a list of rectangles (the kernel already takes one rectangle

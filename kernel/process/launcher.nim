@@ -28,6 +28,7 @@ import ../../mm/region_allocator
 import ../../mm/sip_heap
 import ../../core/log
 import ../../launch/manifest
+import file_access
 import ../ports/kports
 import ../../ipc/ports/port
 
@@ -54,10 +55,11 @@ static: doAssert sizeof(SpawnReq) == SpawnReqBytes
 
 type FileReader* = proc(path: cstring; buf: ptr byte; cap: int): int {.nimcall.}
   ## Read a whole file into buf: the byte count, or -1. Installed by whoever owns the file system, so
-  ## the launcher does not depend on a particular one (today FAT; later the file server).
+  ## the launcher does not depend on a particular one (kernel/disk/disk.nim).
 
 var
   imageReader*: FileReader                 ## nil until a file system is installed: nothing can be loaded
+  imageSettled*: proc(): bool {.nimcall.}  ## waits until files can be read; false = not now
   gImage: array[ImageMax, byte]       ## the file being started by a syscall (the shell has its own)
   gImageBusy: bool
   gLastSlot*: int = -1                ## the task slot and region slot of the last program started
@@ -138,7 +140,44 @@ var gDispReg: Handle
   ## The launcher's end of the dispatcher's registration channel (held in the spawner's table). Set once
   ## by the shell when it starts the dispatcher; NoHandle until then.
 
-proc khDispatcherRegistry*(h: Handle) = gDispReg = h
+proc khDispatcherRegistry*(h: Handle) =
+  gDispReg = h
+  if h == NoHandle: faHangUp(khMe())            # without a dispatcher there is no file server either
+
+var
+  gNextWho: uint32 = 1
+    ## The number the dispatcher knows the next program by. Never used twice, unlike a task slot.
+  gIntroducedAs: uint32                ## the number manifestGrants gave the program it was last asked about, 0 = none
+  gWho: array[process_table.MaxTasks, tuple[pid, who: uint32]]
+  gFileServer: bool                    ## that program was also given the file server's rule channel
+
+proc forgetGone(me: int) =
+  ## Numbers of programs that ended, or that never started, mean nothing any more.
+  if gIntroducedAs != 0: faProgramGone(me, gIntroducedAs)
+  gIntroducedAs = 0
+  gFileServer = false
+  for slot in 0 ..< process_table.MaxTasks:
+    let t = addr procTable.tasks[slot]
+    if gWho[slot].who != 0 and not (t.used and t.pid == gWho[slot].pid):
+      faProgramGone(me, gWho[slot].who)
+      reset gWho[slot]
+
+proc khIntroduced*(slot: int; pid: uint32) =
+  ## The program manifestGrants was last asked about runs as this task: from now on khRevoke can name it.
+  gWho[slot] = (pid, gIntroducedAs)
+  gIntroducedAs = 0
+  if gFileServer: faServerRuns(khMe())
+  gFileServer = false
+
+proc khRevoke*(spawner: int; pid: uint32; service: ServiceKind): bool =
+  ## Take a service away from a running program: its sessions end and it cannot ask again. False if the program is not
+  ## known to the dispatcher or the dispatcher could not be told; then nothing has changed.
+  for w in gWho:
+    if w.pid != pid or w.who == 0 or pid == 0: continue
+    var msg: array[RegMsgMax, byte]
+    let n = encodeRevoke(msg, w.who, service)
+    return gDispReg != NoHandle and chWrite(gHs, gCh, spawner, gDispReg, msg.toOpenArray(0, n - 1), []) == crOk
+  false
 
 proc introduce(spawner: int; msg: openArray[byte]; grants: var array[SpawnGrantMax, Grant];
                n: var int): bool =
@@ -151,9 +190,9 @@ proc introduce(spawner: int; msg: openArray[byte]; grants: var array[SpawnGrantM
   if chCreate(gHs, gCh, spawner, rtChannelDefault, rtChannelDefault, 0, 0, forDispatcher, forProgram) != crOk: return false
   let sent = chWrite(gHs, gCh, spawner, gDispReg, msg, [SendHandle(h: forDispatcher, rights: both)])
   if sent != crOk:
-    var d: Destroyed
-    discard hsClose(gHs, spawner, forDispatcher, d)
-    discard hsClose(gHs, spawner, forProgram, d)
+    # chClose, so that the channel itself is freed with its two ends (both are ours: chCreate just made them)
+    discard chClose(gHs, gCh, spawner, forDispatcher)
+    discard chClose(gHs, gCh, spawner, forProgram)
     return false
   grants[n] = Grant(h: forProgram, rights: both)
   inc n
@@ -166,6 +205,7 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
   ## invalid file grants nothing. Returns how many entries of `grants` are filled. Names that have no
   ## object yet (display, input, files, net, dispatcher) are reported and skipped: they are resolved
   ## by the slices that create those objects.
+  forgetGone(spawner)
   var path: array[128, char]
   var n = 0
   while program[n] != '\0' and n < 120: path[n] = program[n]; inc n
@@ -190,10 +230,14 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
       if launcherH != NoHandle and hsDuplicate(gHs, spawner, launcherH, rtSpawn or rtTransfer, dup) == heOk:   # transferable here, narrowed to spawn for the child
         grants[result] = Grant(h: dup, rights: rtSpawn); inc result
         line.add " " & nameOf(g)
-    of gnInput, gnDisplay:
+    of gnInput, gnDisplay, gnDisk, gnSound:
       # a device port is held by ONE task; granting it MOVES the shell's handle to the program (it cannot
       # be duplicated). If the shell no longer holds it (an earlier program has it) the grant is refused.
-      let kind = if g == gnInput: pkInput else: pkDisplay
+      let kind = case g
+                 of gnInput: pkInput
+                 of gnDisplay: pkDisplay
+                 of gnDisk: pkDisk
+                 else: pkSound                 # only gnSound is left: the branch above names the four
       if kportConsoleHolds(kind, spawner):
         grants[result] = Grant(h: kportConsoleHandle(kind), rights: rtRead or rtWrite or rtWait)   # not rtTransfer: it cannot pass it on
         inc result
@@ -202,22 +246,44 @@ proc manifestGrants*(spawner: int; launcherH: Handle; program: cstring;
         line.add " (" & nameOf(g) & ": held by another program)"
     of gnDispatcher:
       # a client of the dispatcher: it may open exactly the services its manifest asked for and the
-      # policy allowed (`files`, `net`), at the default urgency ceiling (nothing is more urgent than normal
+      # policy allowed (`files`, `net`, `audio`), at the default urgency ceiling (nothing is more urgent than normal
       # until a manifest can ask for more).
       var allowed: set[ServiceKind]
       if gnFiles in eff: allowed.incl skFiles
       if gnNet in eff: allowed.incl skNet
+      if gnAudio in eff: allowed.incl skAudio
       var msg: array[RegMsgMax, byte]
-      let ml = encodeRegClient(msg, allowed, 2)
-      if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result): line.add " " & nameOf(g)
+      let ml = encodeRegClient(msg, allowed, 2, gNextWho)
+      if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result):
+        gIntroducedAs = gNextWho
+        inc gNextWho
+        if skFiles in allowed: faProgramStarts(spawner, gIntroducedAs, program)
+        line.add " " & nameOf(g)
       else: line.add " (dispatcher: not running)"
-    of gnServeFiles, gnServeNet:
-      let svc = if g == gnServeFiles: skFiles else: skNet
+    of gnServeFiles, gnServeNet, gnServeAudio:
+      let svc = case g
+                of gnServeFiles: skFiles
+                of gnServeNet: skNet
+                else: skAudio                  # only gnServeAudio is left: the branch above names the three
+      var rules = NoHandle                     # the file server gets a second channel, right after the dispatcher's
+      if g == gnServeFiles:
+        rules = faServerStarts(spawner)
+        if rules == NoHandle:
+          line.add " (" & nameOf(g) & ": there is a file server already, or no channel)"
+          continue
       var msg: array[RegMsgMax, byte]
       let ml = encodeRegServer(msg, svc)
-      if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result): line.add " " & nameOf(g)
-      else: line.add " (" & nameOf(g) & ": no dispatcher)"
-    of gnFiles, gnNet:
+      if introduce(spawner, msg.toOpenArray(0, ml - 1), grants, result):
+        line.add " " & nameOf(g)
+        if rules != NoHandle:
+          grants[result] = Grant(h: rules, rights: rtRead or rtWait); inc result
+          gFileServer = true
+      else:
+        line.add " (" & nameOf(g) & ": no dispatcher)"
+        if rules != NoHandle:
+          discard chClose(gHs, gCh, spawner, rules)      # nobody gets it
+          faHangUp(spawner)
+    of gnFiles, gnNet, gnAudio:
       line.add " (" & nameOf(g) & " is reached through the dispatcher)"
   if result == 0 and line[^1] == ':': line.add " none"
   klog(llInfo, line)
@@ -233,6 +299,8 @@ proc abiSpawn*(launcher: uint32; path: cstring; args: cstring; req: pointer): in
   if q.n > uint32(SpawnGrantMax): return -1
   var grants: array[SpawnGrantMax, Grant]
   for i in 0 ..< int(q.n): grants[i] = Grant(h: Handle(q.handle[i]), rights: Rights(q.rights[i]))
+  # wait BEFORE gImageBusy is set: a program killed while it waits must not leave it set
+  if imageSettled != nil and not imageSettled(): return ErrBusy
   if gImageBusy: return ErrBusy
   gImageBusy = true
   defer: gImageBusy = false

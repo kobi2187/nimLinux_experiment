@@ -87,9 +87,9 @@ proc main() =
   # 7. a session for a service we may not use
   discard open(D, 201, SvcNet, 2)
   check nextMsg(m) and m.kind == mkOpened and m.status == 3 and m.handle == 0, "no session for net"
-  # 8. reusing a live correlation id is refused
-  discard call(D, 300, SvcFiles, 7, 2, [byte('a')])
-  discard call(D, 300, SvcFiles, 7, 2, [byte('b')])
+  # 8. reusing a live correlation id is refused (op 8 is slow: the first is not answered yet)
+  discard call(D, 300, SvcFiles, 8, 2, [byte('a')])
+  discard call(D, 300, SvcFiles, 8, 2, [byte('b')])
   var statuses: array[2, uint32]
   var k = 0
   while k < 2 and nextMsg(m): statuses[k] = m.status; inc k

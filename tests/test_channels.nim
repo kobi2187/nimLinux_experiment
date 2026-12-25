@@ -181,6 +181,7 @@ proc testPeerClosed() =
   assert chPeerClosed(hs, ch, 1, cb) and chReadable(hs, ch, 1, cb)
   assert chWrite(hs, ch, 1, cb, msg("anyone?")) == crPeerClosed
   assert recv(1, cb).s == "one" and recv(1, cb).s == "two", "what was queued before the close is still readable"
+  assert chPeerClosed(hs, ch, 1, cb) and not chReadable(hs, ch, 1, cb), "closed and nothing left: no message is waiting"
   assert recv(1, cb).r == crPeerClosed, "then the close is reported"
   assert chClose(hs, ch, 1, cb) == crOk
   assert chLiveChannels(ch) == 0 and hsLiveObjects(hs) == 0, "both ends gone: the pair is free again"
@@ -450,6 +451,57 @@ proc testDeath() =
   assert chLiveChannels(ch) == 0 and hsLiveObjects(hs) == 0
   echo "PASS: a task's death closes its handles; peers are told; everything is reclaimed"
 
+proc takeAll(t: TaskId): int =
+  while chMayCreate(ch, t):
+    discard pair(t)
+    inc result
+
+proc testNobodyTakesThemAll() =
+  fresh(8)
+  assert takeAll(0) == ChMaxChans div 2, "one program gets half at most"
+  assert takeAll(1) == ChMaxChans div 4
+  for t in 2 ..< 8: discard takeAll(t)
+  assert chLiveChannels(ch) < ChMaxChans, "programs took the last channel: the kernel cannot start another"
+  let free = ChMaxChans - chLiveChannels(ch)
+  chCloseAll(hs, ch, 0)
+  assert ChMaxChans - chLiveChannels(ch) == free + ChMaxChans div 2 and chOwned(ch, 0) == 0
+  assert chMayCreate(ch, 1), "what the dead one had can be used again"
+  echo "PASS: no program can take all channels"
+
+proc testWhoPaysAfterDeath() =
+  # A program lets its children create the channels and hand them over: they count for it when the children die.
+  fresh(5)
+  for child in 1 .. 2:
+    for _ in 0 ..< 10:
+      let (a, b) = pair(child)
+      discard grant(child, 0, a)
+      discard grant(child, 0, b)
+    assert chOwned(ch, 0) == (child - 1) * 10 and chOwned(ch, child) == 10
+    chCloseAll(hs, ch, child)
+    assert chOwned(ch, 0) == child * 10 and chOwned(ch, child) == 0
+  # ... also when they are hidden in unread messages.
+  let (mail, _) = pair(0)
+  let (x, y) = pair(3)
+  let x0 = grant(3, 0, x)
+  let y0 = grant(3, 0, y)
+  assert chWrite(hs, ch, 0, mail, msg("x"), [SendHandle(h: x0, rights: rtChannelDefault),
+                                             SendHandle(h: y0, rights: rtChannelDefault)]) == crOk
+  chCloseAll(hs, ch, 3)
+  assert chOwned(ch, 0) == 22 and chOwned(ch, 3) == 0
+  assert hsAttach(hs, 3) == heOk
+  # One end each: the creator dies, the other side is still alive.
+  let (p, q) = pair(3)
+  discard grant(3, 4, q)
+  assert chOwned(ch, 3) == 1
+  discard p
+  chCloseAll(hs, ch, 3)
+  assert chOwned(ch, 4) == 1
+  chCloseAll(hs, ch, 4)
+  assert chOwned(ch, 4) == 0 and chLiveChannels(ch) == 22
+  chCloseAll(hs, ch, 0)
+  assert chLiveChannels(ch) == 0
+  echo "PASS: a dead program's channels count for whoever keeps them alive"
+
 var gSeed: uint64 = 0xC0FFEE1234567'u64
 proc rnd(n: int): int =
   gSeed = gSeed xor (gSeed shl 13); gSeed = gSeed xor (gSeed shr 7); gSeed = gSeed xor (gSeed shl 17)
@@ -497,6 +549,10 @@ proc testStress() =
       if rnd(60) == 0:
         chCloseAll(hs, ch, t)
         held[t] = @[]
+        assert chOwned(ch, t) == 0, "channels count for a dead task"
+        var total = 0
+        for u in 0 ..< 6: total += chOwned(ch, u)
+        assert total == chLiveChannels(ch), "a live channel counts for nobody"
         assert hsAttach(hs, t) == heOk
         inc deaths
     else:
@@ -522,5 +578,7 @@ when isMainModule:
   testBatches()
   testForeignFlights()
   testDeath()
+  testNobodyTakesThemAll()
+  testWhoPaysAfterDeath()
   testStress()
   echo "All channel tests passed."
