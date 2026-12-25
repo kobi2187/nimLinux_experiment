@@ -2957,3 +2957,23 @@ anything: nobody asks the user, and a restart forgets everything. Both wait for 
 **Memory:** 31 KB of static kernel memory (25 approvals, 6 running programs).
 **Checked by breaking it,** in QEMU: a server that ignores which program asks, a launcher that does not pass on a revoke, a server that
 ignores the closed channel: each fails `test_files`. By hand once: a server that stops reading its rules is stopped.
+
+## 2026-12-25 — No sending by name, no killing by number (ROADMAP 8)
+
+**Before:** any program could send a message to any server whose name it knew, take a free name itself, and end any other program by its
+number. **Now:** those nine calls refuse, for good. A program reaches the servers whose channel it was given, and the dispatcher.
+**Kill** is built into the shell. No program needs it, and a permission for it would be a new kind of grant that nobody has asked for.
+**What went with it,** because it could be reached no other way:
+- The old file server (`servers/fs`) and the ping demo. `servers/files` replaces the first.
+- The audio server's outer shell. It was in no Makefile and had never been compiled (it uses the Nim word `out` as a name). Its logic
+  and tests stay for V10.
+- `kernel/ipc/msgpack_chan.nim`, `ipc/sip_chan.nim`, `nimixos/memregion.nim` and the test of a copied synchronous call: no users left.
+**`cat`** was a WASM program that asked the old file server. It is an ELF program like `ls` now, and both use the old file calls until task 7.
+**The price:** a WASM program can print, read its arguments and use events, and nothing else. It gets channels with the WASM host (V8).
+The list of rights the WASM runner took is gone, because nothing depended on it any more.
+**Not touched:** event topics are still open to everybody (E1). The 64 global tokens (`kernel/cap/capability.nim`) are only used by the SASOS
+model's own channels and by `nimixGrantRegion`, whose tokens nothing accepts: next candidate for removal.
+**Memory:** 41 KB of static memory and 10 KB of code less.
+**Checked:** `abifuzz` tries every retired call and to kill every program by number while another program runs, which must survive. With the
+kill put back by hand, abifuzz ends itself and the test fails. `test_syscall_table` fails if a retired number reaches anything else.
+**Found:** `tests/test_shell.nim` is in no Makefile target and does not link on the host, so the shell's command parsing is only tested in QEMU.

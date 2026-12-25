@@ -21,7 +21,7 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | scaffold | why it exists | replaced by |
 |----------|---------------|-------------|
 | `kernel/cap/capability.nim` global bearer tokens (64 entries, guessable, no owner check) | first gate for IPC | S1 handle tables |
-| named `ServerChan` with ungated `chanSend`, `capSend` by token | first server IPC | S2 channel endpoints with badges |
+| ~~named `ServerChan` with `chanSend`, `capSend` by token~~ | first server IPC | **removed 2026-12-25**: channels are handles (S2) |
 | event topics by string (`input` readable by anyone) | first pub/sub | S2/K3 device-port clients and wait objects |
 | display ABI as direct syscalls, first-present ownership | first pixels | K3 display port, single client |
 | `nimixFsRead/Write/ReadDir` with ambient paths, whole-file | first file access | V2 file server, directory-scope handles |
@@ -102,13 +102,10 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 |--------|------|--------|-----------|
 | Capability system | `kernel/cap/capability.nim` | BUILT | capGrant/Revoke/Check, CapRight enum, CapToken |
 | Cap registry | `kernel/cap/cap_registry.nim` | BUILT | named cap lookup |
-| ServerChan | `ipc/server_chan.nim` | BUILT | named channels; server-owned channels bound to a receive capability (`chanCreate`/`capRecv` ABI); allocation-free lookup |
 | Mailbox | `ipc/mailbox.nim` | BUILT | MPSC ring primitive + named registry (2c1484d) |
 | MPSC ring (lock-free) | `ipc/mpsc_ring.nim` | BUILT (no callers) | Vyukov bounded MPSC; candidate SMP backend behind Mailbox's interface (ccfeb6d) |
 | Actor (CPS) | `runtime/actor.nim` | BUILT | suspend/recv/deliver — idiomatic cps park; body = `while true: suspend(); handle(recv())`; dispatcher's concurrency unit |
-| SIP chan | `ipc/sip_chan.nim` | BUILT | SASOS direct-copy channel |
 | Event server | `kernel/event_server.nim` | BUILT | pub/sub, nimixEventSubscribe/Poll |
-| MsgPack (kernel) | `kernel/ipc/msgpack_chan.nim` | BUILT | hand-rolled, no stdlib, `--os:any` |
 | **Buffers (bulk data)** | `ipc/buffers.nim` (frozen API, stub) + `ipc/buffers/` (impl: `state`, `arena`, `ring` BUILT) | **SPAWNED** → `subprojects/buffers/` (B1–B4 done) | `bufCreate/Map/Unmap/Seal/Return/Close`, `msgSend/msgRecv` with ≤4 out-of-band handles (`tmMove/tmLend/tmShare/tmTransit`), `bufRefCheck`, session rings `ringCreate/Push/Submit/Pop` (256 B slots: ≤240 B inline or a 12 B `BufRef`), `budgetAvailable`, per-model `BufEnforcer` hook. Spec: docs/proposals/bulk_data.md (FROZEN) |
 | Region caps (legacy) | `kernel/cap/capability.nim` + `mm/region_allocator.nim` | BUILT, to be replaced | owner ref + last-reference release; `capMayGrantRegion`. App *images* keep regions; the data plane moves to buffers |
 
@@ -153,21 +150,18 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | ramfs | `fs/ramfs.nim` | BUILT (no callers) | RAM block FS at `/ram/`, VFS test double (renamed from littlefs_wearleveling, DECISIONS 2026-10-26) |
 | lwext4 driver | `fs/lwext4.nim` | PLANNED | lwext4 driver for ext4 large files |
 | Metadata B+ Tree | `fs/metadata_db.nim` | PLANNED | Pure Nim B+ Tree for flexible tags |
-| fs_server ELF | `build/apps/fs_server.elf` | PARTIAL | binary exists; boot-from-disk wiring incomplete |
 | Path resolution | — | PLANNED | absolute paths, `.` and `..` handling |
 
 ### Servers (ELF userspace)
 
 | Module | Path | Status | Notes |
 |--------|------|--------|-------|
-| ping_server | `servers/ping/` | BUILT | IPC demo — proves full stack |
 | dispatch_server | `servers/dispatch/` | PARTIAL | **Stage 2 (K2) BUILT**: pure state machine `dispatch2.nim` (access sets from manifests, correlation, QoS ceiling, per-client quotas, per-service queues, sessions), strict MsgPack `mp_strict.nim`, launcher introduction `dispatch_reg.nim`, ring-3 program over handles (`dispatch_server_elf.nim`); attacked in QEMU (`dispatchtest`). Not yet in any real app's path: the file server still speaks the old protocol (V2); no C client header; no session revoke |
 | File server | `servers/files/`, client `apps/nim/nimixos/files_api.nim` | BUILT (not started at boot yet) | ring 3, grants `serve-files` + `disk`; FatFs over the disk port. One MsgPack request shape on a dispatcher session: stat, read, list, replace, append, make folder, remove; contents in a buffer the client lends. Folder rules (`file_path.nim`) decide what a session may read or change; for now they come from whoever starts the server |
-| fs_server | `servers/fs/` | BUILT, to be retired | ELF; owns `fs`; request `topic\0path\0` → event reply (≤508 B inline) |
 | input_server | — | PLANNED | IRQ1 PS2 → key events → event_server |
 | log_server | — | PLANNED | ring buffer, queryable |
 | roster_server | — | PLANNED | tracks running apps (name, pid, cap) |
-| audio_server | — | PLANNED | virtio-sound + miniaudio CUSTOM backend |
+| audio_server | logic: `servers/media/audio_logic.nim` (host-tested) | PLANNED (V10) | the logic waits for a server around it, behind the dispatcher; virtio-sound + miniaudio CUSTOM backend |
 | app_server | — | PLANNED | window handles, z-order, input routing |
 
 ### Runtime / Loader
@@ -215,7 +209,7 @@ WASM/ELF app
   │ MsgPack control msg
   ▼
 dispatcher_server  (CPS priority queue, 4 QoS classes)
-  ├─► fs_server      ─── FAT/ext2, region cap reply (zero-copy)
+  ├─► files_server   ─── FAT, lent buffers (zero-copy)
   ├─► net_server     ─── IP/UDP/TCP stack
   ├─► audio_server   ─── virtio-sound + miniaudio
   ├─► input_server   ─── PS/2 → key/mouse events
@@ -228,7 +222,7 @@ kernel scheduler
 
 virtio-gpu ← app_server / raylib PLATFORM_CUSTOM backend
 virtio-net ← net_server
-virtio-blk ← fs_server (replaces ATA PIO)
+virtio-blk ← files_server (the disk port)
 virtio-sound ← audio_server
 ```
 
@@ -267,7 +261,7 @@ monolithic model may still link a server in.
 | boot, GDT/IDT/TSS, syscall gate, interrupt dispatch, crash reports | kernel | **yes** | kernel | — |
 | scheduler, process table, task cleanup, user-fault kill | kernel | **yes** | kernel | — |
 | physical/virtual memory, memory windows, regions, user windows | kernel | **yes** | kernel | — |
-| capabilities, server_chan/mailbox transport, event wake | kernel | **yes** (mechanism) | kernel | — |
+| handles and channels, event wake | kernel | **yes** (mechanism) | kernel | — |
 | buffers state + enforcement, ringSubmit | kernel | **yes** | kernel | — |
 | klog + serial crash output | kernel | **yes** (last-resort output) | kernel | — |
 | PIT tick, PIC/IRQ routing, fine clock (V3) | kernel | **yes** | kernel (calibration is boot-time kernel work; *reading* it moves to apps via a time page, V3b) | — |
@@ -280,9 +274,8 @@ monolithic model may still link a server in.
 | **virtio-input, PS/2 keyboard+mouse** | kernel drivers | no | **input_server** | R0 |
 | **virtio-net + Ethernet/IPv4/UDP** | kernel | no | **net_server** | R0 |
 | **virtio-blk** | kernel (polled) | no | blk driver server (or fs_server's) | R0 |
-| **VFS, FatFs, ramfs** | kernel | no | **fs_server** (exists as ELF; still calls kernel FS) | blk in userspace, or lent buffers to a blk server |
+| **VFS, FatFs, ramfs** | kernel | no | **files_server** (built; not started at boot) | ROADMAP 14 and 7 |
 | PCI scan, driver registry, module loader | kernel | partly (config-space access is privileged) | kernel grants PCI-config / MMIO / IRQ / DMA caps; a driver manager server enumerates and spawns | R0 |
-| ping_server kmod, dispatch kmod | kernel modules | no | their ELF servers (both exist) | — |
 | event_server topic registry (pub/sub policy) | kernel | no (wakeups are mechanism) | event server; the kernel keeps notify/wake | Phase E block-on-mailbox |
 | RTC wall clock | kernel driver | no | time service | R0 |
 
@@ -374,3 +367,4 @@ monolithic model may still link a server in.
 | 2026-12-24 | Dispatcher: revoke. Registration messages carry a program number (`who`); new messages revoke (launcher to dispatcher) and SessionRevoked (dispatcher to server). A server must close a revoked session. Channel status bit 0 now means only "a message is waiting" | DECISIONS.md, Taking a service away |
 | 2026-12-24 | New pure library `servers/files/approvals.nim`: what the user approved, per program file and folder. Not connected to anything yet | DECISIONS.md, The approval store |
 | 2026-12-24 | The file server has a second channel, from the launcher: which program may use which folder (`servers/files/program_rules.nim`, `kernel/process/file_access.nim`). `client` in the dispatcher's messages to servers is now the launcher's number for the program | DECISIONS.md, Each program has its own folders |
+| 2026-12-25 | Named channels and the kill call removed: syscalls 4, 5, 12, 16, 17, 28, 29, 35, 36 retired. `ipc/server_chan`, `ipc/sip_chan`, `kernel/ipc/msgpack_chan`, `servers/fs`, `servers/ping` are gone; WASM programs reach no server | DECISIONS.md, No sending by name |
