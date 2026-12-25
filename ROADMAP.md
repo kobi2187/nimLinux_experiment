@@ -94,7 +94,7 @@ B and D come first by choice, so that windows are not built over open file acces
 | 11 | Spike: Nim + picolibc + raylib in one program, drawing one frame (V6-0) | yes | it draws a frame on NimixOS, or we know why not | the biggest technical unknown of the render server; "no" changes its language, so find out early |
 | 12 | Compositor as a pure library: window order, overlap, damage | yes | random layouts: the incremental result equals a full redraw, pixel for pixel | the hard logic of two windows, testable on the host now, and needed whichever way the V6 decisions go |
 | 13 | **DONE.** Revoke a session the dispatcher has handed out | yes | after a revoke the program's next file request fails, while it is running | "until revoked" has to mean now, not after the program restarts; the mechanism exists; nothing a user can press uses it until 14 |
-| 14 | Approval prompt and store. **Store library done** (`servers/files/approvals.nim`); no program uses it yet | wiring yes, prompt after section 6 | first use asks; a yes survives a reboot; a revoke stops it; a program cannot draw or answer the prompt itself | this is the human's ruling of 2026-12-24 |
+| 14 | Approval prompt and store. **Store and per-program folders done**; left: the prompt, and saving to disk | after section 6 | first use asks; a yes survives a reboot; a revoke stops it; a program cannot draw or answer the prompt itself | this is the human's ruling of 2026-12-24 |
 
 **Order.** 1 to 6 and 13 are done. Then 14 and 7. Tasks 9 to 12 do not depend on the file work, so
 they fill any wait for an answer.

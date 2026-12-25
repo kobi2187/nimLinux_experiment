@@ -2939,3 +2939,21 @@ user's approvals are kept belongs to the open question about users. It does not 
 **Checked:** a random test against a model, and eight faults put in by hand, all caught.
 **A test of task 13 was wrong:** it read the log the moment the kernel said "revoked" and missed the dispatcher's line, which comes when the
 dispatcher runs next. Seen once in six runs of the device suite. It now waits for each line.
+
+## 2026-12-24 — Each program has its own folders at the file server (ROADMAP 14, second part)
+
+**Before:** the file server got one set of rules as its start argument, the same for every program.
+**Now:** the launcher holds the approvals and sends the file server rules, "program 7 may read /docs", on a channel of its own. The file
+server knows nothing of users or approvals. The dispatcher names the same number when it opens a session.
+**Why a second channel and not through the dispatcher:** the dispatcher would have to carry folder names it has no use for, and every
+other server would see them.
+**Order:** a program's rules are sent before it runs, and the server reads them before it serves a session. A server that starts late, or again, is
+sent the rules of all running programs first and serves nobody until it has them.
+**When the server cannot be told** (it takes no message for two seconds) the launcher closes the channel and the server stops. Then no
+program has files until it is started again. That is the price of never having a revoke that did not arrive.
+**A program is the file it was started from.** A spelling the path rules refuse (a trailing dot, a short name) gets no folders.
+**Scaffolding:** the store sits in the kernel because the launcher and shell do; it moves with them. Only the test command `filetest` approves
+anything: nobody asks the user, and a restart forgets everything. Both wait for the human.
+**Memory:** 31 KB of static kernel memory (25 approvals, 6 running programs).
+**Checked by breaking it,** in QEMU: a server that ignores which program asks, a launcher that does not pass on a revoke, a server that
+ignores the closed channel: each fails `test_files`. By hand once: a server that stops reading its rules is stopped.
