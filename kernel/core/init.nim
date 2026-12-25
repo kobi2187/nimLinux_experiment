@@ -20,6 +20,7 @@ import ../../sched/scheduler
 when defined(amd64) or defined(x86_64):
   import ../../arch/x86_64/cpu_primitives
   import ../../arch/x86_64/rtl_stubs
+import ../../core/failed_check
 
 type
   CoreKernel* = ref object
@@ -40,6 +41,7 @@ var coreKernel*: CoreKernel
 proc initSerialConsole*() =
   ## Initialize early serial output (must be first).
   initSerial()
+  reportFailedChecks()
 
 proc logBootProtocol*(bootInfo: ptr BootInfo) =
   kprint("Boot protocol: ")

@@ -1,0 +1,2 @@
+# nimrl: the render server's command executor, drawing one scene
+grant display

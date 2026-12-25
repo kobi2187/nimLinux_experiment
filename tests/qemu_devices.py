@@ -259,7 +259,7 @@ CRASHES = [
     ("crash-pf",    "CPU EXCEPTION 14 (Page Fault) in kernel mode", "crashPageFault"),
     ("crash-ud",    "CPU EXCEPTION 6 (Invalid Opcode) in kernel mode", "crashInvalidOpcode"),
     # The index check fails in crashPanic, which the C compiler may inline.
-    ("crash-panic", "KERNEL PANIC", ("crashPanic", "devtest")),
+    ("crash-panic", "not in 0 .. 2 [IndexDefect]\n\n=== KERNEL PANIC", ("crashPanic", "devtest")),
 ]
 
 
@@ -280,7 +280,7 @@ def test_crashes(tmp, iso, bios, kernel) -> list:
         g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
         try:
             out = g.run(f"devtest {arg}", timeout=20, until="=== halted")
-            assert evidence in out, f"no '{evidence}' in: {out[-400:]}"
+            assert evidence in out.replace("\r", ""), f"no '{evidence}' in: {out[-400:]}"
             results.append((arg, True, named_frame(out, [symbolize.SymTab(kernel)], proc)))
         except Exception as e:                 # noqa: BLE001
             results.append((arg, False, str(e)))
@@ -558,6 +558,44 @@ def test_raylib(tmp, iso, bios) -> list:
         except Exception as e:                 # noqa: BLE001
             results.append(("raylib-exit", False, str(e)))
         assert "NimixOS" in g.run("version"), "shell dead after rldemo"
+    finally:
+        g.close()
+    return results
+
+
+def test_nim_raylib(tmp, iso, bios) -> list:
+    """The render server's command executor (Nim, with picolibc and raylib) as a program on NimixOS: the scene sent as draw
+    commands is, pixel for pixel, what raylib draws on the host. Bad commands, a churning heap and a failed bounds
+    check are survived or end only the program."""
+    ppm = os.path.join(tmp, "nimrl.ppm")
+    results = []
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk", "gpu"))
+    try:
+        mark = len(g.out)
+        g.type("nimrl hold")
+        assert g.wait("nimrl: presented", 60, mark), "never presented: " + g.text(mark)[-600:]
+        time.sleep(0.7)
+        g.qmp.screendump(ppm, device="gpu0")
+        want = read_ppm(os.path.join(ROOT, "build/v5/rldemo_host.ppm"))[2]
+        got = region(ppm, 0, 0, 640, 400)
+        bad = [i // 3 for i in range(0, len(want), 3) if want[i:i + 3] != got[i:i + 3]]
+        assert not bad, (f"{len(bad)} of {len(want) // 3} pixels differ from the host render; "
+                         f"first at (x={bad[0] % 640}, y={bad[0] // 640})")
+        assert g.wait("app exit code: 0", 30, mark) and "nimrl: ok" in g.text(mark), g.text(mark)[-300:]
+        results.append(("nim-raylib", True, "draw commands played by the Nim executor == the host render, all 256,000 pixels"))
+        for mode in ("bad", "heap"):
+            mark = len(g.out)
+            g.type("nimrl " + mode)
+            assert g.wait("app exit code: 0", 60, mark) and f"nimrl: {mode} ok" in g.text(mark), g.text(mark)[-600:]
+        mark = len(g.out)
+        g.type("nimrl crash")
+        assert g.wait("app exit code: 1", 30, mark), g.text(mark)[-600:]
+        text = g.text(mark)
+        assert "index 6 not in 0 .. 2" in text and "FAIL" not in text, "no message for a failed bounds check: " + text[-600:]
+        assert "NimixOS" in g.run("version"), "shell dead after nimrl"
+        results.append(("nim-raylib-errors", True, "bad commands refused, heap steady, a bounds error ends only the program"))
+    except Exception as e:                     # noqa: BLE001
+        results.append(("nim-raylib", False, str(e)))
     finally:
         g.close()
     return results
@@ -1335,6 +1373,7 @@ def main():
             results += test_display(tmp, a.iso, a.bios)
             results += test_display_modes(tmp, a.iso, a.bios)
             results += test_raylib(tmp, a.iso, a.bios)
+            results += test_nim_raylib(tmp, a.iso, a.bios)
             results += test_raylib_keys(tmp, a.iso, a.bios)
             results += test_raylib_mouse(tmp, a.iso, a.bios)
             results += test_abi_hostile(tmp, a.iso, a.bios)

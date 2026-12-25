@@ -186,7 +186,18 @@ $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))): build/apps/%.elf: apps/c/$
 	gcc -nostdlib -pie -fPIC -Wl,--gc-sections -Wl,--strip-debug -Wl,-u,appMain -o $@ build/apps/$*.o $(LIBS_$*) build/libnimix/libnimix.a \
 	    $(PICOLIBC_INSTALL)/lib/libc.a $(LIBGCC) build/nimix_abi_weak.o
 
-c-apps: $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS)))
+c-apps: $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))) build/apps/nimrl.elf
+
+# Nim with a C library (picolibc and libnimix) and raylib: the shape of the render server. Unlike NIM_APP it has the whole
+# Nim runtime: strings and sequences on picolibc's malloc, checks that end the program with a message.
+build/apps/nimrl.elf: apps/nim/nimrl/nimrl.nim build/libnimix/libnimix.a build/nimix_abi_weak.o $(RAYLIB_NIMIX)/librl.a FORCE
+	@mkdir -p build/apps
+	$(NIM) c --skipParentCfg --skipUserCfg --skipProjCfg --os:any --cpu:amd64 --mm:arc --threads:off --panics:on --opt:speed \
+	    -d:useMalloc -d:noSignalHandler -d:nimixos --nimcache:build/nimcache-nimrl \
+	    --passC:"$(C_FLAGS)" \
+	    --passL:"-nostdlib -pie -fPIC -Wl,--gc-sections -Wl,--strip-debug -Wl,-u,appMain" \
+	    --passL:"$(CURDIR)/$(RAYLIB_NIMIX)/librl.a $(CURDIR)/build/libnimix/libnimix.a $(CURDIR)/$(PICOLIBC_INSTALL)/lib/libc.a $(LIBGCC) $(CURDIR)/build/nimix_abi_weak.o" \
+	    -o:$@ $<
 
 NIM_APP_TEST = $(NIM_APP) -d:nimixUserspace
 
@@ -340,7 +351,7 @@ $(DISK):
 # Regular apps (.wasm) + system tools and servers (.elf) + sample data.
 disk-add-apps: apps/ping/ping.wasm nim-apps c-apps wasm-apps
 	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) apps/ping/ping.wasm $(WASM_APPS) ::
-	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) build/apps/dispatch_server.elf build/apps/files_server.elf build/apps/user_tests.elf $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))) ::
+	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) $(addprefix build/apps/,$(addsuffix .elf,$(NIM_TOOLS))) build/apps/dispatch_server.elf build/apps/files_server.elf build/apps/user_tests.elf build/apps/nimrl.elf $(addprefix build/apps/,$(addsuffix .elf,$(C_APPS))) ::
 	MTOOLS_SKIP_CHECK=1 mcopy -oi $(DISK) apps/data/notes.txt apps/manifests/*.mf apps/manifests/system.pol ::
 
 # Add a single file: make disk-add FILE=myapp.wasm
