@@ -19,6 +19,9 @@
 ##     the table (a channel end can hold a queue, so cycles are possible). FOREIGN flights (buffers)
 ##     survive their sender: a buffer holds no queue, cannot be part of a cycle, and "send a result
 ##     and exit" must not lose it.
+##   * Owner: a channel counts for the task that created it. When that task dies it counts for whoever keeps it alive.
+##     A program may create one more only while it would still own no more than are left free (chMayCreate), so one
+##     program gets at most half of them, several get less each, and nobody gets the last.
 ## There are no names here: a channel is reached only through a handle someone was given.
 ## Static arrays only; the sizes are tunables, not structure.
 
@@ -70,6 +73,7 @@ type
     live: bool                  ## the pair is allocated
     closed: bool                ## this end's object has been destroyed
     peer: int32
+    owner: int16                ## whom the pair counts for, -1 = nobody (both ends say the same)
     head, count: int
     q: array[ChQueueDepth, Msg]
 
@@ -150,6 +154,18 @@ proc settle(s: var HandleSpace; c: var ChannelStore) =
       c.ends[i] = End()
       c.ends[p] = End()
 
+proc chOwned*(c: ChannelStore; t: TaskId): int =
+  ## How many channels count for this task.
+  for p in 0 ..< ChMaxChans:
+    if c.ends[2 * p].live and int(c.ends[2 * p].owner) == t: inc result
+
+proc chMayCreate*(c: ChannelStore; t: TaskId): bool =
+  ## May a PROGRAM create one more? (The kernel's own calls do not ask: it must be able to start programs.)
+  var free = 0
+  for p in 0 ..< ChMaxChans:
+    if not c.ends[2 * p].live: inc free
+  chOwned(c, t) + 1 <= free - 1
+
 proc chCreate*(s: var HandleSpace; c: var ChannelStore; t: TaskId; rightsA, rightsB: Rights;
                badgeA, badgeB: uint64; hA, hB: var Handle): ChResult =
   ## Create a channel; task t gets BOTH ends (hand one on in a message or at spawn). The badge of an
@@ -181,8 +197,8 @@ proc chCreate*(s: var HandleSpace; c: var ChannelStore; t: TaskId; rightsA, righ
     hsDiscardObject(s, ob)
     hA = NoHandle; hB = NoHandle
     return fromHs(e)
-  c.ends[a] = End(live: true, peer: int32(b))
-  c.ends[b] = End(live: true, peer: int32(a))
+  c.ends[a] = End(live: true, peer: int32(b), owner: int16(t))
+  c.ends[b] = End(live: true, peer: int32(a), owner: int16(t))
   crOk
 
 proc endOf(s: HandleSpace; t: TaskId; h: Handle; need: Rights; endIdx: var int;
@@ -442,6 +458,20 @@ proc chDropFlight*(s: var HandleSpace; c: var ChannelStore; f: Flight) =
   note(d)
   settle(s, c)
 
+proc keeperOf(s: HandleSpace; c: ChannelStore; pair: int): TaskId =
+  ## A task that keeps this channel alive: it holds an end, or it sent one in a message nobody has read. -1: none.
+  for e in [2 * pair, 2 * pair + 1]:
+    result = hsHolderOf(s, okChannelEnd, int32(e))
+    if result >= 0: return
+  for i in 0 ..< ChMaxChans * 2:
+    if not c.ends[i].live: continue
+    for k in 0 ..< c.ends[i].count:
+      let m = addr c.ends[i].q[(c.ends[i].head + k) mod ChQueueDepth]
+      for f in 0 ..< int(m.nFlights):
+        if hsObjKind(s, m.flights[f].obj) == okChannelEnd and int(hsObjPayload(s, m.flights[f].obj)) div 2 == pair:
+          return int(m.sender)
+  result = -1
+
 proc chCloseAll*(s: var HandleSpace; c: var ChannelStore; t: TaskId) =
   ## The task died: close all its handles, release the handles riding in messages it sent and that
   ## nobody has read (their bytes stay), release what that frees, cascade.
@@ -458,3 +488,8 @@ proc chCloseAll*(s: var HandleSpace; c: var ChannelStore; t: TaskId) =
           note(d)
         m.nFlights = 0                              # foreign flights (buffers) stay: no cycles through them
   settle(s, c)
+  for p in 0 ..< ChMaxChans:
+    if c.ends[2 * p].live and int(c.ends[2 * p].owner) == t:
+      let keeper = int16(keeperOf(s, c, p))
+      c.ends[2 * p].owner = keeper
+      c.ends[2 * p + 1].owner = keeper

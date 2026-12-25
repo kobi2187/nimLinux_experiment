@@ -927,6 +927,28 @@ def test_leaks(tmp, iso, bios) -> list:
         g.close()
 
 
+def test_channel_hog(tmp, iso, bios) -> list:
+    """Two programs take every message channel they can get. Others still start, and still get the ones they need."""
+    g = boot(tmp, iso=iso, bios=bios, devices=("blk",))
+    try:
+        took = []
+        for _ in range(2):
+            mark = len(g.out)
+            g.type("leaker hog")
+            assert g.wait("leaker: hog took", 30, mark), g.text(mark)[-500:]
+            time.sleep(0.3)
+            took.append(int(re.search(r"hog took (\d+)", g.text(mark)).group(1)))
+        mark = len(g.out)
+        g.type("leaker exit")                  # needs six channels
+        assert g.wait("app exit code: 0", 30, mark) and "FAIL" not in g.text(mark), f"hogs took {took}: " + g.text(mark)[-400:]
+        assert took[0] > 20, "the hog got too few for this to prove anything"
+        return [("channel-hog", True, f"two programs took {took[0]} and {took[1]} of 64 channels; the next one still got its six")]
+    except Exception as e:                     # noqa: BLE001
+        return [("channel-hog", False, str(e))]
+    finally:
+        g.close()
+
+
 def test_slow_disk(tmp, iso, bios) -> list:
     """The host's disk stops answering, then comes back. While it is stuck a program fails to load, loudly; the
     driver resets the device, so afterwards the same program loads and runs (it used to stay broken until reboot,
@@ -1381,6 +1403,7 @@ def main():
             results += test_isolation(tmp, a.iso, a.bios)
             results += test_spawn(tmp, a.iso, a.bios)
             results += test_self_grant(tmp, a.iso, a.bios)
+            results += test_channel_hog(tmp, a.iso, a.bios)
             results += test_slow_disk(tmp, a.iso, a.bios)
             results += test_leaks(tmp, a.iso, a.bios)
             results += test_dispatcher(tmp, a.iso, a.bios)

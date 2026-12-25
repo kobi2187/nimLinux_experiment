@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0
  * leaker: takes one of everything a program can take, then ends: `leaker exit`, `leaker fault` (a crash), or
  * `leaker hang` (waits to be killed). The shell's `leaktest` checks that nothing is left behind.
+ * `leaker hog` takes channels until it is refused, and keeps them until it is killed.
  * The hard cases are what sits in messages nobody read: a handle, a moved buffer, a lent buffer, and two
  * channels that are each inside the other's queue, so that neither has a holder any more. */
 #include <stdio.h>
@@ -28,6 +29,13 @@ static void send1(NimixHandle via, NimixHandle h, unsigned kind, const char *wha
 int main(void) {
     char how[8] = { 0 };
     nimixGetArgs(how, sizeof how - 1);
+
+    if (how[0] == 'h' && how[1] == 'o') {
+        int n = 0;
+        for (NimixChanPair p = { .size = sizeof p }; nimixChanPair(&p) == 0; p = (NimixChanPair){ .size = sizeof p }) n++;
+        printf("leaker: hog took %d\n", n);
+        for (;;) nimixSleep(100);
+    }
 
     NimixChanPair own = pair();                                  /* both ends held, one of them twice */
     need(nimixHandleDup(own.h0, NIMIX_RIGHT_READ) > 0, "duplicate");

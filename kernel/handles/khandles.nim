@@ -120,6 +120,7 @@ proc abiChanPair*(req: pointer): int {.nimcall.} =
   ## sees on every message written through it. Rights are limited to what a channel end has.
   let t = khMe()
   if t < 0: return code(crBadTask)
+  if not chMayCreate(gCh, t): return code(crNoChannels)
   var q = cast[ptr ChanPairReq](req)[]
   let mask = rtChannelDefault
   var r0 = Rights(q.rights0) and mask
