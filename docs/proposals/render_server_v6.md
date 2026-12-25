@@ -286,7 +286,7 @@ draws one frame. If the spike fails, B, and the protocol is then specified in a 
 (`rl_protocol` generates the C header) so drift is checked by a test.
 
 **Answer of the spike (2026-12-25): yes, A.** `apps/nim/nimrl` is that program; its picture equals the host render pixel for
-pixel, 100 KB larger than the same scene in C. DECISIONS.md, "Nim, picolibc and raylib in one program".
+pixel, 85 KB larger than the same scene in C. DECISIONS.md, "Nim, picolibc and raylib in one program".
 
 **Consequences.** A makes the protocol and the server one tested artifact; it adds the first
 Nim-with-libc ELF to the build (new flags, `-d:useMalloc` or a heap bridge to libnimix, `--mm:arc` with

@@ -3029,7 +3029,7 @@ everything else works.
 rewritten in C? **Answer: Nim.** `apps/nim/nimrl` plays the `rldemo` scene, recorded as draw commands, and the screen equals the host
 render in all 256,000 pixels. Cut-off or invalid commands are refused; strings and sequences live on picolibc's malloc and do not leak; a failed
 bounds check ends the program with a message and exit code 1.
-**How:** `--os:any -d:useMalloc --panics:on`, linked like the C programs (Makefile, `nimrl.elf`). It is 100 KB larger than `rldemo`.
+**How:** `--os:any -d:useMalloc --panics:on`, linked like the C programs (Makefile, `nimrl.elf`). It is 85 KB larger than `rldemo`.
 **Not shown by it:** a server with clients, or speed. The commands are made and played in one process.
 **Not run:** `make test-v7` (RUI through the bridge): its submodule `vendor/naylib` is not checked out here, and CI does not run it. `bridge/rl_c.nim`
 changed only by a `when`; `make test-p0`, which compiles the same file, passes.
