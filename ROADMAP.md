@@ -91,13 +91,12 @@ B and D come first by choice, so that windows are not built over open file acces
 | 8 | **DONE.** Remove the named channels (`chanSend`) and the open `kill` call (any program can kill any other today), after moving or retiring their users (old file server, audio, ping) | yes | the syscalls are gone and `abifuzz` confirms it | any program can post to any named server; leftover old paths get copied |
 | 9 | **DONE.** Run a woken program immediately (S4) | yes | a test counts zero timer ticks between wake and run | every request through a server waits up to 10 ms per hop; a key press makes several hops and the budget is 33 ms |
 | 10 | **DONE.** Timer finer than 10 ms (S4) | yes | a 2 ms sleep does not wait for the 10 ms tick | a 60 fps frame is 16.7 ms, so a 10 ms tick cannot pace it; audio needs it too |
-| 11 | Spike: Nim + picolibc + raylib in one program, drawing one frame (V6-0) | yes | it draws a frame on NimixOS, or we know why not | the biggest technical unknown of the render server; "no" changes its language, so find out early |
-| 12 | Compositor as a pure library: window order, overlap, damage | yes | random layouts: the incremental result equals a full redraw, pixel for pixel | the hard logic of two windows, testable on the host now, and needed whichever way the V6 decisions go |
+| 11 | **DONE: yes, it works.** Spike: Nim + picolibc + raylib in one program, drawing one frame (V6-0) | yes | it draws a frame on NimixOS, or we know why not | the biggest technical unknown of the render server; "no" changes its language, so find out early |
+| 12 | **DONE.** Compositor as a pure library: window order, overlap, damage | yes | random layouts: the incremental result equals a full redraw, pixel for pixel | the hard logic of two windows, testable on the host now, and needed whichever way the V6 decisions go |
 | 13 | **DONE.** Revoke a session the dispatcher has handed out | yes | after a revoke the program's next file request fails, while it is running | "until revoked" has to mean now, not after the program restarts; the mechanism exists; nothing a user can press uses it until 14 |
 | 14 | Approval prompt and store. **Store and per-program folders done**; left: the prompt, and saving to disk | after section 6 | first use asks; a yes survives a reboot; a revoke stops it; a program cannot draw or answer the prompt itself | this is the human's ruling of 2026-12-24 |
 
-**Order.** 1 to 6, 8 to 10 and 13 are done. Then 14 and 7. Tasks 11 and 12 do not depend on the file work, so
-they fill any wait for an answer.
+**Order.** 1 to 6 and 8 to 13 are done. Left: 14 (the prompt and saving to disk), then 7. Both wait for the human.
 
 **Left out on purpose:** the full render server, event server and WASM host (each needs decisions first); audio and network
 (they need D, and nothing else waits for them); login (undecided).

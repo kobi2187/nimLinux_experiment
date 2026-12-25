@@ -195,6 +195,9 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | Terminal model + renderer | `term/vt.nim`, `term/term_render.nim` | BUILT | VT100/ANSI subset, damage tracking, incremental render |
 | evdev keymap | `input/evdev_keymap.nim` | BUILT | US layout, shift/caps/ctrl; pure |
 | Framebuffer console | `kernel/console/fb_console.nim`, `console_input.nim` | BUILT | serial mirror → VT → virtio-gpu (damaged rect); shell reads serial + keyboard |
+| Window compositor | `gfx/compositor.nim` | BUILT | window order and damage: which rectangles to repaint, from which window, each pixel once; pure, no user yet (the render server will be) |
+| Command executor on NimixOS | `apps/nim/nimrl` over `bridge/rl_server.nim` | BUILT (test program) | Nim + picolibc + libnimix + raylib in one ELF; the build recipe for the render server is its Makefile rule |
+| Failed checks | `core/failed_check.nim` | BUILT | prints which check failed, in the kernel and in Nim programs with a C library |
 | app_server / WM | — | PLANNED | windows as region caps, BeOS-style |
 | Terminal emulator (GUI app) | — | PLANNED | window app on app_server reusing `term/` + `gfx/` |
 | Desktop env | — | PLANNED | background, icons, taskbar (BeOS Tracker minimal) |

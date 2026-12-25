@@ -370,6 +370,7 @@ HOST_TESTS = \
   tests/test_log.nim \
   tests/test_klog_ring.nim \
   tests/test_buffers_api.nim \
+  tests/test_compositor.nim \
   tests/test_buffers_state.nim \
   tests/test_manifest.nim \
   tests/test_protected_names.nim \

@@ -3022,3 +3022,32 @@ a program that has no time left) does not, and does not matter: it is stopped at
 everything else works.
 **Not tried:** real hardware, and QEMU with KVM (not available here). A CPU whose APIC is in the newer x2APIC mode gets no fine timer.
 **Memory:** 4 KB static, 8 KB code.
+
+## 2026-12-25 — Nim, picolibc and raylib in one program (ROADMAP 11, V6-0, decision D6)
+
+**Question:** can the render server be written in Nim, reusing the executor tested on the host (`bridge/rl_server.nim`), or does it have to be
+rewritten in C? **Answer: Nim.** `apps/nim/nimrl` plays the `rldemo` scene, recorded as draw commands, and the screen equals the host
+render in all 256,000 pixels. Cut-off or invalid commands are refused; strings and sequences live on picolibc's malloc and do not leak; a failed
+bounds check ends the program with a message and exit code 1.
+**How:** `--os:any -d:useMalloc --panics:on`, linked like the C programs (Makefile, `nimrl.elf`). It is 100 KB larger than `rldemo`.
+**Not shown by it:** a server with clients, or speed. The commands are made and played in one process.
+**Not run:** `make test-v7` (RUI through the bridge): its submodule `vendor/naylib` is not checked out here, and CI does not run it. `bridge/rl_c.nim`
+changed only by a `when`; `make test-p0`, which compiles the same file, passes.
+
+**Correct the record: failed checks in the kernel did not say which check.** Nim prints nothing for a failed check with `--os:any`; a program must
+install a hook. The kernel had none, so its panic said "fatal runtime error, see above" with nothing above, only addresses.
+`kernel/init/panicoverride.nim`, written for this, was never used (Nim reads it for `--os:standalone` only) and is removed. `core/failed_check.nim`
+prints the message now. The `crash-panic` test had looked only for the heading; it asks for the message now, and fails on the old kernel.
+
+## 2026-12-25 — The window compositor (ROADMAP 12, decision D9)
+
+**What:** `gfx/compositor.nim`, a pure library: windows open, move, change order, are drawn into; once per frame it says which rectangles to
+paint and from which window. Every pixel at most once; a change nobody can see costs nothing.
+**Built, not adopted:** pixman's regions (what X and Wayland use) are C, allocate, and would still need the window order on top. This is 250
+lines without allocation.
+**Fixed sizes:** 32 windows, 32 dirty rectangles (more are joined: some pixels too many, never too few). About 1 KB per compositor, in the
+server, nothing in the kernel.
+**Left out:** see-through windows, shadows, copying pixels when a window moves.
+**Checked:** `tests/test_compositor.nim` compares random layouts with a full repaint, pixel for pixel (it paints about an eighth of the pixels);
+15 planted bugs are all caught. Found by reading it again: a window at the far end of the number range made it stop with a range error; fixed, tested.
+**Not connected:** no program uses it until the render server exists.
