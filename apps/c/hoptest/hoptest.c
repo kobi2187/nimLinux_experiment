@@ -4,11 +4,17 @@
  *                    for each answer while the other two compute without a pause. The kernel counts the ticks between
  *                    a wake and the woken program running: it must be 0 in every wake.
  *   hoptest keys     the same for a wake that comes from a device: waits for KEYS key presses beside one busy program
+ *   hoptest nap      100 sleeps of 2 ms beside two busy programs: none may end early, and together they must take less
+ *                    than 6 ms each (waking at ticks they take 10)
+ *   hoptest thieves  one honest busy program against two that nap for a microsecond again and again to get ahead of it:
+ *                    the test compares what each got done in 3 seconds
+ *   hoptest thief    such a program
  *   hoptest echo     answers each message, until its peer closes
  *   hoptest spin     computes until its peer closes, and says how many rounds it got: they must not starve */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 #include "nimix_abi.h"
 #include "nimix_input.h"
 
@@ -16,6 +22,7 @@ int nimixSysInfo(void *buf, int len);
 
 #define ROUNDS 1000
 #define KEYS 10
+#define NAPS 100
 #define FOREVER 0xFFFFFFFFu
 
 static unsigned long long stat_of(const char *name) {
@@ -40,6 +47,24 @@ static int echo(void) {
     }
 }
 
+static unsigned long long now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (unsigned long long)t.tv_sec * 1000000000ull + (unsigned long long)t.tv_nsec;
+}
+
+static int thief(void) {
+    unsigned long long rounds = 0;
+    volatile unsigned x = 1;
+    while (!(nimixChanStatus(NIMIX_BOOTSTRAP_HANDLE) & 2)) {
+        nimixWaitUntil(NULL, 0, now() + 1000);
+        for (int i = 0; i < 20000; i++) x = x * 31 + 7;                /* a tenth of the honest one's round */
+        rounds++;
+    }
+    printf("hoptest: thief got %llu rounds\n", rounds / 10);
+    return 0;
+}
+
 static int spin(void) {
     unsigned long long rounds = 0;
     volatile unsigned x = 1;
@@ -58,6 +83,32 @@ static NimixHandle start(const char *what) {
     if (nimixChanPair(&p) != 0) return 0;
     r.n = 1; r.handle[0] = p.h1; r.rights[0] = NIMIX_RIGHT_READ | NIMIX_RIGHT_WRITE | NIMIX_RIGHT_WAIT;
     return nimixSpawn(NIMIX_BOOTSTRAP_HANDLE, "hoptest.elf", what, &r) > 0 ? p.h0 : 0;
+}
+
+static int nap(void) {
+    if (!start("spin") || !start("spin")) { printf("hoptest: FAIL could not start the busy programs\n"); return 1; }
+    nimixSleep(20);
+    unsigned long long cuts = stat_of("clock_cuts: "), t0 = now(), worst = 0;
+    for (int i = 0; i < NAPS; i++) {
+        const struct timespec two_ms = { 0, 2000000 };
+        unsigned long long t = now();
+        if (nanosleep(&two_ms, NULL) != 0) { printf("hoptest: FAIL nanosleep\n"); return 1; }
+        t = now() - t;
+        if (t < 2000000) { printf("hoptest: FAIL a nap ended early, after %llu ns\n", t); return 1; }
+        if (t > worst) worst = t;
+    }
+    t0 = now() - t0; cuts = stat_of("clock_cuts: ") - cuts;
+    printf("hoptest: %d naps of 2 ms took %llu ms (longest %llu us), %llu cut into a turn\n", NAPS, t0 / 1000000, worst / 1000, cuts);
+    printf(t0 < NAPS * 6000000ull && cuts > 0 ? "hoptest: nap ok\n" : "hoptest: FAIL naps wait for the tick\n");
+    return 0;
+}
+
+static int thieves(void) {
+    if (!start("spin") || !start("thief") || !start("thief")) { printf("hoptest: FAIL could not start them\n"); return 1; }
+    unsigned long long stops = stat_of("clock_stops: ");
+    nimixSleep(300);
+    printf("hoptest: thieves stopped %llu times\n", stat_of("clock_stops: ") - stops);
+    return 0;
 }
 
 static int keys(void) {
@@ -83,6 +134,9 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "echo")) return echo();
     if (argc > 1 && !strcmp(argv[1], "spin")) return spin();
     if (argc > 1 && !strcmp(argv[1], "keys")) return keys();
+    if (argc > 1 && !strcmp(argv[1], "nap")) return nap();
+    if (argc > 1 && !strcmp(argv[1], "thieves")) return thieves();
+    if (argc > 1 && !strcmp(argv[1], "thief")) return thief();
     NimixHandle e = start("echo"), s1 = start("spin"), s2 = start("spin");
     if (!e || !s1 || !s2) { printf("hoptest: FAIL could not start the others\n"); return 1; }
     nimixSleep(20);                                                    /* everybody is running */

@@ -27,12 +27,16 @@ const
   KStackSize*  = 16384   ## 4 KB overflowed: abiProcList's frame alone is >4 KB
   KStackCanary = 0x57AC_C0DE_DEAD_BEEF'u64   ## at kstack[0]: overwritten ⇒ overflow
   TaskNameLen* = 32
+  NoMoment*    = high(uint64)
+  MaxCutNs*    = 2_000_000'u64   ## per tick: how long one task woken by the clock may cut into others' turns
+  MaxCutAllNs* = 5_000_000'u64   ## per tick: the same for all of them together (half a tick)
   SavedRegs    = 6        ## what contextSwitch (boot_asm.S) saves below the return address: rbp rbx r12-r15
 
 type
   TaskAhead* = enum
     taNo           ## it waits for its turn
     taInterrupted  ## a woken task took the CPU from it in the middle of its turn
+    taClock        ## the moment it was sleeping until has come
     taWoken        ## what it waited for has happened
 
   TaskClass* = enum
@@ -73,6 +77,9 @@ type
     aheadSeq*:   uint64         ## when it got that: a serial number
     wokenAt*:    uint64         ## pitTicks() when it was woken (ahead = taWoken)
     wakeAt*:     uint64         ## pitTicks() value at which to wake (0 = not sleeping)
+    wakeNs*:     uint64         ## the same as a moment on the fine clock (0 = none)
+    cutNs*:      uint64         ## how long it has cut into others' turns in tick `cutTick` (rule 4)
+    cutTick*:    uint64
     cr3*:        uint64         ## root of this task's own page tables (mm/addr_space); 0 = the kernel's
 
     # ── Capability token ──────────────────────────────────────────────────
@@ -99,6 +106,8 @@ type
     uptimeTicks*:   uint64             ## total scheduler invocations
     wokenRuns*:     uint64             ## times a woken task got the CPU
     wokenLate*:     uint64             ## ticks those tasks waited between the wake and running, added up
+    clockCuts*:     uint64             ## times a task woken by the clock cut into another's turn
+    clockStops*:    uint64             ## times one of them was stopped at its limit
 
   ProcessTable* = object
     tasks*:     array[MaxTasks, Task]
@@ -107,7 +116,14 @@ type
     nextPid*:   uint32
     taskCount*: int
     woke*:      bool              ## a task may have been woken since the last look (procPickWoken clears it)
-    midTick*:   bool              ## the current task got its turn between two ticks, so not yet a full one
+    turn*:      int16             ## whose turn it is: the last task that got the CPU from the ring, -1 = nobody's
+    midTick*:   bool              ## that turn began between two ticks, so the next tick does not end it
+    cutInto*:   int16             ## the task whose turn a task woken by the clock has cut into, -1 = none
+    cutBy*:     int16             ## the task that did
+    cutSince*:  uint64            ## ... counted up to this moment (fine clock)
+    cutUntil*:  uint64            ## ... and it has to stop at this one
+    cutTotal*:  uint64            ## ns cut out of others' turns in this tick, by all
+    nextWake*:  uint64            ## no task has an earlier wakeNs
     aheadSeq*:  uint64
     stats*:     SchedulerStats
 
@@ -176,12 +192,19 @@ proc procTableInit*() =
   procTable.current  = -1
   procTable.nextPid  = 1      ## PID 0 reserved (idle/invalid)
   procTable.taskCount = 0
+  procTable.woke = false
+  procTable.midTick = false
+  procTable.turn = -1
+  procTable.cutInto = -1
+  procTable.cutTotal = 0
+  procTable.nextWake = NoMoment
   for i in 0 ..< MaxTasks:
     procTable.tasks[i].used      = false
     procTable.tasks[i].classNext = -1
     procTable.tasks[i].classPrev = -1
     procTable.tasks[i].ipcCap    = NullCap
     procTable.tasks[i].wakeAt    = 0
+    procTable.tasks[i].wakeNs    = 0
     procTable.tasks[i].cr3       = 0
 
 # ── Spawn ─────────────────────────────────────────────────────────────────────
@@ -368,6 +391,8 @@ proc procKill*(slot: int): bool =
     ringRemove(procTable, int16(slot), cls)
   procTable.tasks[slot].state = ptsZombie
   procTable.tasks[slot].used  = false
+  if slot == int(procTable.turn): procTable.midTick = false
+  if slot == int(procTable.cutInto): procTable.cutInto = -1
   dec procTable.taskCount
   true
 
@@ -379,6 +404,10 @@ proc procKill*(slot: int): bool =
 #    turns they have, and cannot keep a third one from its own.
 # 3. A task whose turn came between two ticks (the one before it blocked) keeps the CPU through the next tick.
 #    Otherwise two programs that block just before each tick would leave a third only the crumbs.
+# 4. A task whose moment on the fine clock has come (procSleepUntilNs) also runs at once, but it may cut into others'
+#    turns for only 2 ms per tick, and all such tasks together for 5. Then the turn goes on. Without the limit, a
+#    program that naps for a microsecond again and again would take every turn that is not its own. Whatever it wakes
+#    meanwhile runs on its account.
 # A task never gives way to one of a lower class.
 
 proc pickRing(pt: var ProcessTable; cls: int): int16 =
@@ -394,14 +423,42 @@ proc pickRing(pt: var ProcessTable; cls: int): int16 =
     if slot == h: break
   -1
 
-proc pickAhead(pt: ProcessTable; cls: int; why: TaskAhead): int16 =
-  ## The Ready task of this class that is ahead for this reason, or -1: of the woken the first, of the interrupted
-  ## the last (they are nested).
+proc cutLeft(pt: ProcessTable; slot: int): uint64 =
+  ## How long this task may still cut into others' turns in this tick.
+  let own = if pt.tasks[slot].cutTick == pt.stats.uptimeTicks: pt.tasks[slot].cutNs else: 0'u64
+  min(MaxCutNs - min(own, MaxCutNs), MaxCutAllNs - min(pt.cutTotal, MaxCutAllNs))
+
+proc pickAhead(pt: ProcessTable; cls: int; why: TaskAhead; onlyWithin = false): int16 =
+  ## The Ready task of this class that is ahead for this reason, or -1: of the interrupted the last (they are
+  ## nested), of the others the first. `onlyWithin`: only a task that has not used up its limit (rule 4).
   result = -1
   for i in 0 ..< MaxTasks:
     if not pt.tasks[i].used or pt.tasks[i].state != ptsReady or int(pt.tasks[i].class) != cls or
        pt.tasks[i].ahead != why: continue
-    if result < 0 or (pt.tasks[i].aheadSeq < pt.tasks[result].aheadSeq) == (why == taWoken): result = int16(i)
+    if onlyWithin and pt.cutLeft(i) == 0: continue
+    if result < 0 or (pt.tasks[i].aheadSeq < pt.tasks[result].aheadSeq) == (why != taInterrupted): result = int16(i)
+
+proc isReady(pt: ProcessTable; slot: int16): bool =
+  slot >= 0 and pt.tasks[slot].used and pt.tasks[slot].state == ptsReady
+
+proc interruptedTask(pt: ProcessTable): int16 =
+  ## The task that goes on when nobody is ahead of it any more, or -1.
+  if pt.isReady(pt.cutInto): return pt.cutInto
+  for cls in 0 .. 2:
+    result = pickAhead(pt, cls, taInterrupted)
+    if result >= 0: return
+
+proc countCut(pt: var ProcessTable; ns: uint64) =
+  ## Put the time since the last count on the account of the task that cut in.
+  if pt.cutInto < 0: return
+  let spent = ns - min(pt.cutSince, ns)
+  pt.cutSince = ns
+  pt.cutTotal += spent
+  let by = addr pt.tasks[pt.cutBy]
+  if by.cutTick != pt.stats.uptimeTicks:
+    by.cutTick = pt.stats.uptimeTicks
+    by.cutNs = 0
+  by.cutNs += spent
 
 proc lowestClass(pt: ProcessTable): int =
   ## The current task gives way to its own class and the ones above it; if it cannot run, to all.
@@ -418,16 +475,21 @@ proc procPickNext*(pt: var ProcessTable): int16 =
     if slot >= 0: return slot
   -1
 
-proc procPickAtTick*(pt: var ProcessTable): int16 =
-  ## At a tick: the task to switch to, or -1 to go on with the current one. Whoever was woken before the tick and has
-  ## not run yet no longer interrupts anybody; it still goes first when the current task blocks.
+proc procPickAtTick*(pt: var ProcessTable; ns: uint64): int16 =
+  ## At a tick (`ns`: now on the fine clock): the task to switch to, or -1 to go on with the current one. Whoever was
+  ## woken before the tick and has not run yet no longer interrupts anybody; it still goes first when the current
+  ## task blocks.
   pt.woke = false
-  if pt.midTick and pt.currentCanRun:
+  countCut(pt, ns)
+  pt.cutInto = -1
+  pt.cutTotal = 0
+  let owner = pt.turn
+  if pt.midTick and (pt.isReady(owner) or (owner == pt.current and pt.currentCanRun)):
     pt.midTick = false
-    for cls in 0 ..< int(pt.tasks[pt.current].class):
+    for cls in 0 ..< int(pt.tasks[owner].class):
       let slot = pickRing(pt, cls)
       if slot >= 0: return slot
-    return -1
+    return if owner == pt.current: -1'i16 else: owner
   procPickNext(pt)
 
 proc procPickWoken*(pt: var ProcessTable): int16 =
@@ -436,22 +498,44 @@ proc procPickWoken*(pt: var ProcessTable): int16 =
   for cls in 0 .. lowestClass(pt):
     let slot = pickAhead(pt, cls, taWoken)
     if slot >= 0: return slot
+  if pt.cutInto >= 0: return -1              # one cuts in already: the next one waits for it, at most its limit
+  for cls in 0 .. lowestClass(pt):
+    let slot = pickAhead(pt, cls, taClock, onlyWithin = true)
+    if slot >= 0: return slot
   pt.woke = false
   -1
 
-proc procPickOnBlock*(pt: var ProcessTable; byTurn: var bool): int16 =
+proc procPickOnBlock*(pt: var ProcessTable; ns: uint64; byTurn: var bool): int16 =
   ## Between ticks, when the current task cannot go on: the next one, or -1 if nothing can run. `byTurn`: it got
   ## the CPU from the ring.
   byTurn = false
+  countCut(pt, ns)
+  let cutsIn = pt.interruptedTask >= 0       # somebody is waiting to go on: the clock's tasks need time left
   for cls in 0 .. 2:
-    for why in [taWoken, taInterrupted]:
-      let slot = pickAhead(pt, cls, why)
-      if slot >= 0: return slot
-    let slot = pickRing(pt, cls)
+    var slot = pickAhead(pt, cls, taWoken)
+    if slot < 0: slot = pickAhead(pt, cls, taClock, onlyWithin = cutsIn)
+    if slot < 0: slot = pickAhead(pt, cls, taInterrupted)
+    if slot >= 0: return slot
+    slot = pickRing(pt, cls)
     if slot >= 0:
       byTurn = true
       return slot
   -1
+
+proc procPickAtLimit*(pt: var ProcessTable; ns: uint64): int16 =
+  ## The task that cut in has used up its time: the next one that may, or the task whose turn it is. -1: not yet.
+  if pt.cutInto < 0 or ns < pt.cutUntil: return -1
+  countCut(pt, ns)
+  if not pt.isReady(pt.cutInto):
+    pt.cutInto = -1
+    return -1
+  inc pt.stats.clockStops
+  let slot = pickAhead(pt, int(pt.tasks[pt.cutInto].class), taClock, onlyWithin = true)
+  if slot >= 0: slot else: pt.cutInto
+
+proc procNextAlarm*(pt: ProcessTable): uint64 =
+  ## The next moment on the fine clock at which something has to happen, NoMoment if none.
+  if pt.cutInto >= 0: min(pt.nextWake, pt.cutUntil) else: pt.nextWake
 
 proc setAhead(pt: var ProcessTable; slot: int; why: TaskAhead) =
   inc pt.aheadSeq
@@ -461,21 +545,42 @@ proc setAhead(pt: var ProcessTable; slot: int; why: TaskAhead) =
 proc now(): uint64 {.inline.} =
   when defined(testing): mockTicks else: pitTicks()
 
-proc procTake*(pt: var ProcessTable; next: int16; atTick, byTurn: bool) =
+type SwitchWhy* = enum
+  swTick      ## a tick gave `next` its turn
+  swTurn      ## the current task blocked, and `next` is the next in the ring
+  swAhead     ## `next` was woken, or goes on after an interruption
+  swLimit     ## the current task cut into a turn and has used up its time
+
+proc procTake*(pt: var ProcessTable; next: int16; why: SwitchWhy; ns: uint64) =
   ## Make `next` (from one of the picks above) the current task. The caller switches the stacks.
   doAssert next >= 0 and next != pt.current and pt.tasks[next].used and pt.tasks[next].state == ptsReady,
     "scheduler: the task to run is the current one, or it is not ready"
   if pt.currentCanRun:
     # Only a Running task goes back to Ready. A Blocked one (out of its ring) stays Blocked until it is woken.
     pt.tasks[pt.current].state = ptsReady
-    if not atTick: setAhead(pt, pt.current, taInterrupted)
+    case why
+    of swTick, swLimit: discard              # it waits for its next turn
+    of swAhead, swTurn: setAhead(pt, pt.current, taInterrupted)
+  countCut(pt, ns)
+  if pt.tasks[next].ahead == taClock and why != swTick:
+    pt.cutInto = pt.interruptedTask
+    if pt.cutInto >= 0:
+      inc pt.stats.clockCuts
+      pt.cutBy = next
+      pt.cutSince = ns
+      pt.cutUntil = ns + pt.cutLeft(next)
+  elif next == pt.cutInto or not pt.isReady(pt.cutInto):
+    pt.cutInto = -1
   if pt.tasks[next].ahead == taWoken:
     inc pt.stats.wokenRuns
     pt.stats.wokenLate += now() - pt.tasks[next].wokenAt
   pt.tasks[next].ahead = taNo
   pt.tasks[next].state = ptsRunning
   pt.current = next
-  pt.midTick = byTurn and not atTick
+  case why
+  of swTick: pt.turn = next; pt.midTick = false
+  of swTurn: pt.turn = next; pt.midTick = true
+  of swAhead, swLimit: discard               # still the same task's turn
   inc pt.tasks[next].switches
   inc pt.stats.totalSwitches
 
@@ -506,12 +611,22 @@ proc procSleepUntil*(slot: int; ticks: uint64) =
   if slot < 0 or slot >= MaxTasks: return
   if not procTable.tasks[slot].used: return
   procTable.tasks[slot].wakeAt = ticks
+  procTable.tasks[slot].wakeNs = 0
   procTable.tasks[slot].state  = ptsBlocked
+  if slot == int(procTable.turn): procTable.midTick = false     # it gives the rest of its turn away
   ringRemove(procTable, int16(slot), int(procTable.tasks[slot].class))
+
+proc procSleepUntilNs*(slot: int; ns: uint64) =
+  ## The same until a moment on the fine clock.
+  procSleepUntil(slot, 0)
+  if slot < 0 or slot >= MaxTasks or not procTable.tasks[slot].used: return
+  procTable.tasks[slot].wakeNs = max(ns, 1)
+  procTable.nextWake = min(procTable.nextWake, max(ns, 1))
 
 proc wakeTask(pt: var ProcessTable; slot: int) =
   ## Blocked -> able to run. The current task can be the one: it waits in its own idle loop when nothing else runs.
   pt.tasks[slot].wakeAt = 0
+  pt.tasks[slot].wakeNs = 0
   pt.tasks[slot].state = if slot == int(pt.current): ptsRunning else: ptsReady
   ringInsertTail(pt, int16(slot), int(pt.tasks[slot].class))
 
@@ -530,8 +645,22 @@ proc procWake*(slot: int) =
 
 proc procWakeExpired*(pt: var ProcessTable) =
   ## Every tick: wake the blocked tasks whose time has come. They wait for their turn in the
-  ## ring (a finer timer is ROADMAP 10).
+  ## ring; a program that needs to be on time sleeps on the fine clock (procWakeDue).
   for i in 0 ..< MaxTasks:
     if pt.tasks[i].used and pt.tasks[i].state == ptsBlocked and
        pt.tasks[i].wakeAt > 0 and now() >= pt.tasks[i].wakeAt:
       wakeTask(pt, i)
+
+proc procWakeDue*(pt: var ProcessTable; ns: uint64) =
+  ## Wake the tasks whose moment on the fine clock has come.
+  if ns < pt.nextWake: return
+  pt.nextWake = NoMoment
+  for i in 0 ..< MaxTasks:
+    if not pt.tasks[i].used or pt.tasks[i].state != ptsBlocked or pt.tasks[i].wakeNs == 0: continue
+    if ns < pt.tasks[i].wakeNs:
+      pt.nextWake = min(pt.nextWake, pt.tasks[i].wakeNs)
+    else:
+      wakeTask(pt, i)
+      if i != int(pt.current):
+        setAhead(pt, i, taClock)
+        pt.woke = true

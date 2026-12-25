@@ -51,6 +51,7 @@ proc wireSharedAbi*(av: var NimixAbiVTable) =
   av.handleDup      = abiHandleDup
   av.chanStatus     = abiChanStatus
   av.wait           = abiWait
+  av.waitUntil      = abiWaitUntil
   av.chanWriteBatch = abiChanWriteBatch
   av.chanReadBatch  = abiChanReadBatch
   av.kernelCalls    = abiKernelCalls

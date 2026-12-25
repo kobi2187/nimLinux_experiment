@@ -144,7 +144,9 @@ const
   IRQ_SERIAL1* = 36
   IRQ_SERIAL2* = 35
   VecGiveUpCpu* = 48        ## software interrupt: a task in the kernel gives the CPU away
-  FirstUnwiredVector = 49
+  VecAlarm* = 49            ## the one-shot timer (drivers/lapic.nim)
+  VecAlarmGhost* = 50       ## the local APIC's spurious interrupt: nothing to do, not acknowledged
+  FirstUnwiredVector = 51
 
 # ═══════════════════════════════════════════════════════════════════════════
 # IDT Initialization
@@ -224,6 +226,8 @@ proc isr_entry_45() {.importc, cdecl.}
 proc isr_entry_46() {.importc, cdecl.}
 proc isr_entry_47() {.importc, cdecl.}
 proc isr_entry_48() {.importc, cdecl.}
+proc isr_entry_49() {.importc, cdecl.}
+proc isr_entry_50() {.importc, cdecl.}
 
 proc isrAddr(p: proc() {.cdecl.}): uint64 {.inline.} =
   ## Extract the raw function pointer address from a cdecl proc.
@@ -255,7 +259,7 @@ let isrEntries: array[FirstUnwiredVector, uint64] = [
   isrAddr(isr_entry_42), isrAddr(isr_entry_43),
   isrAddr(isr_entry_44), isrAddr(isr_entry_45),
   isrAddr(isr_entry_46), isrAddr(isr_entry_47),
-  isrAddr(isr_entry_48),
+  isrAddr(isr_entry_48), isrAddr(isr_entry_49), isrAddr(isr_entry_50),
 ]
 
 proc loadIdt*(mgr: InterruptManager) {.inline.} =

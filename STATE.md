@@ -1,6 +1,6 @@
 # STATE.md — Current Status
 
-Last updated: 2026-12-25, ROADMAP 8 and 9 done. Earlier states of this file are in git
+Last updated: 2026-12-25, ROADMAP 8 to 10 done. Earlier states of this file are in git
 history; this file holds the CURRENT state only.
 
 ## Repository facts (so no session rediscovers them)
@@ -69,11 +69,12 @@ history; this file holds the CURRENT state only.
 | f | **Sound through an audio server** (440 Hz tone via a session) | V10 (needs K3) | K3 |
 
 ## Next in order
-ROADMAP section 5: 1 to 6, 8, 9 and 13 are done; 14: the store library is done and each program has its own folders at the file server; the prompt and saving to disk wait for answers; then 7; 10 to 12 fill any wait for an answer.
+ROADMAP section 5: 1 to 6, 8 to 10 and 13 are done; 14: the store library is done and each program has its own folders at the file server; the prompt and saving to disk wait for answers; then 7; 11 and 12 fill any wait for an answer.
 
 ## Process log (AGENTS.md experiment; see AGENTS.md, last section)
 | session | rediscovered facts | pushes without gate | test-fault reds | human repeats | ORIENT lines | runtime-only bugs a static check could catch |
 |---------|-------------------|---------------------|-----------------|---------------|--------------|------|
+| 2026-12-25 (ROADMAP 10) | 0 | 0 | 1 | 0 | not counted | 0 |
 | 2026-12-25 (ROADMAP 9) | 0 | 0 | 1 | 0 | not counted | 1 |
 | 2026-12-25 (ROADMAP 8) | 0 | 0 | 0 | 0 | not counted | 0 |
 | 2026-12-24 (ROADMAP 13) | 0 | 0 | 0 | 0 | not counted | 1 (a "message waiting" bit that was also set for "peer closed", unnoticed since K2) |

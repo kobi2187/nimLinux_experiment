@@ -21,6 +21,8 @@ proc abiSysInfo*(buf: pointer; len: int): int {.nimcall.} =
   emit("total_switches: ");  emitU(s.totalSwitches);                        emit("\n")
   emit("woken_runs: ");      emitU(s.wokenRuns);                            emit("\n")
   emit("woken_late_ticks: "); emitU(s.wokenLate);                           emit("\n")
+  emit("clock_cuts: ");      emitU(s.clockCuts);                            emit("\n")
+  emit("clock_stops: ");     emitU(s.clockStops);                           emit("\n")
   emit("idle_ticks: ");      emitU(s.idleTicks);                            emit("\n")
   emit("task_count: ");      emitU(uint64(procTable.taskCount));             emit("\n")
   emit("regions_used: ");    emitU(uint64(regionUsedCount()));               emit("\n")

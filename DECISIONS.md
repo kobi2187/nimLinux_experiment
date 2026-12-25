@@ -3001,3 +3001,24 @@ saves them, was there all along and unused; it is now the only one.
 **Checked:** `tests/test_sched_order.nim` plays 300 random mixes of programs that try to keep the CPU, and breaking each rule makes it fail;
 `hoptest` fails with the new switches off; `fault int`: a program that raises the kernel's switch interrupt itself is ended.
 **Memory:** under 1 KB.
+
+## 2026-12-25 — Sleeping until a moment (ROADMAP 10)
+
+**What:** `nimixWaitUntil(items, n, moment)`: wait for messages until a moment on the clock programs already read (the time page). With n = 0
+it only sleeps. One new syscall; `nanosleep` uses it. A moment, not a length: a program that draws every 16.7 ms says when the next frame is
+due, and small delays do not add up.
+**How:** the CPU's own one-shot timer (`drivers/lapic.nim`) rings at the next moment anybody sleeps until. The 10 ms tick stays what it was.
+**Rejected:** a faster tick (1 ms: ten times the interrupts for everybody, and still not on time), and using the old timer chip for both (its
+tick would then drift). Built, nothing fit: the driver is 100 lines of our own registers.
+**The danger:** a program that naps for a microsecond again and again would wake "on time" in the middle of every other program's turn and
+take it. **The limit (mine, two constants in `kernel/process_table.nim`):** a program woken by the clock may use 2 ms per tick of others'
+turns, all such programs together 5 ms. What it wakes meanwhile runs on its account. It is the same for every program. A program that needs more, on
+time, is the open question "who may ask for urgent service"; nothing here decides it.
+**Measured** (`hoptest`, QEMU, beside two busy programs): 100 sleeps of 2 ms in about 220 ms, none early; with ticks 1000 ms. Against two such
+nappers the honest program keeps its turns and they are stopped at the limit.
+**Changed with it:** the rule that a turn begun just before a tick survives that tick now also holds when somebody cuts in.
+**Checked:** `tests/test_sched_order.nim` now plays with real time and nappers; eight ways of breaking the rules make it fail. A ninth (choosing
+a program that has no time left) does not, and does not matter: it is stopped at once. With the timer switched off by hand, sleeps end at a tick and
+everything else works.
+**Not tried:** real hardware, and QEMU with KVM (not available here). A CPU whose APIC is in the newer x2APIC mode gets no fine timer.
+**Memory:** 4 KB static, 8 KB code.

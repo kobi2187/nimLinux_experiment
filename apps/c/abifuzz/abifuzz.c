@@ -71,6 +71,9 @@ int main(void) {
         NEG(nimixSysInfo(p, 64), "sysInfo");
         NEG(nimixWallClock(p, 64), "wallClock");
         NEG(nimixSndPlay(p, 64), "sndPlay");
+        NEG(nimixWaitUntil(p, 1, 1), "waitUntil items");
+        NEG(nimixWaitUntil(p, -1, 1), "waitUntil negative count");
+        NEG(nimixWaitUntil(p, 0x20000001, 1), "waitUntil count that wraps");
         NEG(nimixPortCall(NIMIX_BOOTSTRAP_HANDLE, p, 12, 256), "portCall buf");
         NEG(nimixPortEvent(NIMIX_BOOTSTRAP_HANDLE, p, 256), "portEvent buf");
         NEG(nimixChanPair((NimixChanPair *)p), "chanPair request");

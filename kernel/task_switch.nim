@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0
 ## Task switching: the only code that takes the CPU from one task and gives it to another. Who runs next is decided in
-## process_table.nim ("Who runs next"). There are four places to switch:
+## process_table.nim ("Who runs next"). There are five places to switch:
 ##   - the timer tick,
+##   - the alarm (drivers/lapic.nim): a task's moment on the fine clock has come, or a task has used up its limit,
 ##   - the end of a device interrupt that woke a task,
 ##   - the end of a syscall that woke a task,
 ##   - a task that blocks or ends (`blockUntilWoken`, `endForGood`).
@@ -13,7 +14,7 @@
 when defined(kernelFull):
   import ../kern/interrupts
   import ../arch/x86_64/[cpu_primitives, tss]
-  import ../drivers/[pic, pit]
+  import ../drivers/[pic, pit, lapic, tsc]
   import ../core/log
   import process_table
 
@@ -21,7 +22,20 @@ when defined(kernelFull):
   proc fxSave(dst: pointer) {.importc, cdecl.}
   proc fxRestore(src: pointer) {.importc, cdecl.}
 
-  proc switchTo(next: int16; atTick, byTurn: bool) =
+  var gHasAlarm = false
+  var gAlarmAt = NoMoment                  # the moment the alarm is set to
+
+  proc setAlarm() =
+    ## Set it to the next moment something has to happen. Without a one-shot timer the tick looks after it.
+    let at = procNextAlarm(procTable)
+    if at == gAlarmAt: return
+    gAlarmAt = at
+    if at == NoMoment: lapicAlarmOff()
+    else:
+      let t = tscNanos()
+      lapicAlarm(if at > t: at - t else: 0'u64)
+
+  proc switchTo(next: int16; why: SwitchWhy) =
     ## Called inside an interrupt frame (isr_common_stub). When contextSwitch returns, it is on the stack of the
     ## incoming task, inside the frame that task was interrupted in.
     if procTable.tasks[next].rsp == 0:
@@ -37,7 +51,8 @@ when defined(kernelFull):
         klogInt(llError, "switch: kernel stack overflow in task slot=", int64(prev))
       fxSave(addr procTable.tasks[prev].fpuState[0])
       procTable.tasks[prev].fpuValid = true
-    procTake(procTable, next, atTick, byTurn)
+    procTake(procTable, next, why, tscNanos())
+    setAlarm()
     if onTaskSwitch != nil: onTaskSwitch(int(next))
     if onSpaceSwitch != nil: onSpaceSwitch(int(next))     # the incoming task's own page tables
     if procTable.tasks[next].fpuValid: fxRestore(addr procTable.tasks[next].fpuState[0])
@@ -48,8 +63,10 @@ when defined(kernelFull):
   proc switchBetweenTicks() {.nimcall.} =
     ## Interrupts are off. The current task gives way to a woken one, or to any if it cannot go on itself.
     var byTurn = false
-    let next = if procTable.currentCanRun: procPickWoken(procTable) else: procPickOnBlock(procTable, byTurn)
-    if next >= 0 and next != procTable.current: switchTo(next, atTick = false, byTurn = byTurn)
+    let next = if procTable.currentCanRun: procPickWoken(procTable)
+               else: procPickOnBlock(procTable, tscNanos(), byTurn)
+    if next >= 0 and next != procTable.current: switchTo(next, if byTurn: swTurn else: swAhead)
+    else: setAlarm()
 
   proc onGiveUpCpu(ctx: ptr ExceptionContext) {.nimcall.} = switchBetweenTicks()
 
@@ -59,8 +76,21 @@ when defined(kernelFull):
     procTickCurrent(procTable)
     procWakeExpired(procTable)
     picEoi(0)
-    let next = procPickAtTick(procTable)
-    if next >= 0: switchTo(next, atTick = true, byTurn = true)
+    let next = procPickAtTick(procTable, tscNanos())
+    if not gHasAlarm: procWakeDue(procTable, tscNanos())
+    if next >= 0: switchTo(next, swTick)
+    else: setAlarm()
+
+  proc onAlarm(ctx: ptr ExceptionContext) {.nimcall.} =
+    lapicEoi()
+    gAlarmAt = NoMoment                                 # it has rung: whatever comes next must be set again
+    let t = tscNanos()
+    procWakeDue(procTable, t)
+    let next = procPickAtLimit(procTable, t)
+    if next >= 0: switchTo(next, swLimit)
+    else: switchBetweenTicks()
+
+  proc onAlarmGhost(ctx: ptr ExceptionContext) {.nimcall.} = discard
 
   proc afterDevice() {.nimcall.} =
     if procTable.woke: switchBetweenTicks()
@@ -111,7 +141,12 @@ when defined(kernelFull):
     let im = getInterruptManager()
     doAssert im.registerExceptionHandler(IRQ_TIMER, onTick).isOk, "the timer already has a handler"
     doAssert im.registerExceptionHandler(VecGiveUpCpu, onGiveUpCpu).isOk, "vector 48 already has a handler"
+    doAssert im.registerExceptionHandler(VecAlarm, onAlarm).isOk, "vector 49 already has a handler"
+    doAssert im.registerExceptionHandler(VecAlarmGhost, onAlarmGhost).isOk, "vector 50 already has a handler"
     afterDeviceInterrupt = afterDevice
+    gHasAlarm = lapicInit(VecAlarm, VecAlarmGhost)
+    if not gHasAlarm:
+      klog(llWarn, "no one-shot timer: a program that sleeps on the fine clock wakes at the next tick")
 
 else:
   # Host tests link the syscalls but have no tasks to switch (no assembly): getting here is a mistake in the test.

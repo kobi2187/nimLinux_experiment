@@ -407,7 +407,8 @@ HOST_TESTS_TESTING = \
   tests/test_osalloc.nim \
   tests/test_fd_table.nim \
   tests/test_sleep.nim \
-  tests/test_sched_order.nim
+  tests/test_sched_order.nim \
+  tests/test_lapic.nim
 HOST_TESTS_NOHW = \
   tests/test_fatfs_write.nim \
   tests/test_virtio_pci.nim \

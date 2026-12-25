@@ -89,8 +89,9 @@ type NimixSyscall* = enum
   scPortCall       = 52
   scPortEvent      = 53
   scBufSize        = 54
+  scWaitUntil      = 55
 
-const NimixSyscallCount* = 55   ## total number of syscalls
+const NimixSyscallCount* = 56   ## total number of syscalls
 
 const NimixSyscallSymbol*: array[NimixSyscall, cstring] = [
   ## App-side ABI symbol for each syscall — the ONE list the ELF loader patches
@@ -122,7 +123,7 @@ const NimixSyscallSymbol*: array[NimixSyscall, cstring] = [
   scWait: "nimixWait", scChanWriteBatch: "nimixChanWriteBatch",
   scChanReadBatch: "nimixChanReadBatch", scKernelCalls: "nimixKernelCalls", scSpawn: "nimixSpawn",
   scPortCall: "nimixPortCall", scPortEvent: "nimixPortEvent",
-  scBufSize: "nimixBufSize"]
+  scBufSize: "nimixBufSize", scWaitUntil: "nimixWaitUntil"]
 
 # ── Dispatch table ────────────────────────────────────────────────────────────
 # Raw function pointers indexed by NimixSyscall ordinal.
@@ -188,6 +189,7 @@ proc syscallTableInit*() =
   syscallTable[52] = cast[uint64](v.portCall)
   syscallTable[53] = cast[uint64](v.portEvent)
   syscallTable[54] = cast[uint64](v.bufSize)
+  syscallTable[55] = cast[uint64](v.waitUntil)
 
 var syscallArgsCheck*: proc(nr: uint64; a: array[4, uint64]): bool {.nimcall.}
   ## Set at boot (kernel/abi/user_args_gate.nim): may the caller's pointer arguments be touched?

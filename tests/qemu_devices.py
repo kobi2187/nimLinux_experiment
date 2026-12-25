@@ -1017,6 +1017,24 @@ def test_wake(tmp, iso, bios) -> list:
         done = g.wait("hoptest: keys ok", 20, mark)
         assert done, "a program woken by a key press waited: " + g.text(mark)[-600:]
         results.append(("wake-device", True, re.search(r"hoptest: (10 keys.*)", g.text(mark)).group(1).strip()))
+        time.sleep(1.0)                        # its busy program ends
+        mark = len(g.out)
+        g.type("hoptest nap")
+        done = g.wait("hoptest: nap ok", 60, mark)
+        assert done, "a 2 ms sleep waited for the tick: " + g.text(mark)[-600:]
+        results.append(("nap", True, re.search(r"hoptest: (\d+ naps.*)", g.text(mark)).group(1).strip()))
+        assert g.wait("hoptest: spinner got", 30, mark, times=2), g.text(mark)[-600:]
+        mark = len(g.out)
+        g.type("hoptest thieves")
+        assert g.wait("hoptest: spinner got", 60, mark) and g.wait("hoptest: thief got", 30, mark, times=2), g.text(mark)[-600:]
+        text = g.text(mark)
+        honest = int(re.search(r"spinner got (\d+)", text).group(1))
+        thief = [int(n) for n in re.findall(r"thief got (\d+)", text)]
+        stops = int(re.search(r"stopped (\d+) times", text).group(1))
+        # Its turn is every third one, and at least half of it is left: a sixth. An eighth, to be safe.
+        assert honest * 8 >= honest + sum(thief), f"two napping programs starved a third: it got {honest} rounds, they {thief}"
+        assert stops > 0, "no program reached the limit, so this proves nothing"
+        results.append(("nap-thieves", True, f"honest program {honest} rounds, thieves {thief}, stopped {stops} times"))
     except Exception as e:                     # noqa: BLE001
         results.append(("wake", False, str(e)))
     finally:

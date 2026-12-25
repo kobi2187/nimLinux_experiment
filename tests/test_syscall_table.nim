@@ -76,6 +76,7 @@ proc fillStubVtable() =
   v.chanWriteBatch = proc(h: uint32; buf: pointer; len: int; count: int): int {.nimcall.} = 0
   v.portCall = proc(h: uint32; b: pointer; len: int; cap: int): int {.nimcall.} = 0
   v.portEvent = proc(h: uint32; b: pointer; cap: int): int {.nimcall.} = 0
+  v.waitUntil = proc(items: pointer; n: int; ns: uint64): int {.nimcall.} = 0
   v.bufSize = proc(h: uint32; write: int): int {.nimcall.} = 0
   v.spawn = proc(l: uint32; p: cstring; a: cstring; r: pointer): int {.nimcall.} = 0
   v.chanReadBatch  = proc(h: uint32; buf: pointer; cap: int; info: pointer): int {.nimcall.} = 0
@@ -120,7 +121,8 @@ proc testEnumOrdinals() =
   assert ord(scPortCall)       == 52
   assert ord(scPortEvent)      == 53
   assert ord(scBufSize)        == 54
-  assert NimixSyscallCount == 55
+  assert ord(scWaitUntil)      == 55
+  assert NimixSyscallCount == 56
   echo "PASS: syscall enum ordinals"
 
 proc testTableFilled() =

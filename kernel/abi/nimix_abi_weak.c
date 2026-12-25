@@ -69,6 +69,7 @@ __attribute__((weak)) int  nimixChanRead(unsigned h, void* buf, int cap, void* i
 __attribute__((weak)) int  nimixHandleClose(unsigned h) { STUB_PAD; (void)h; return -1; }
 __attribute__((weak)) int  nimixHandleDup(unsigned h, unsigned rights) { STUB_PAD; (void)h; (void)rights; return -1; }
 __attribute__((weak)) int  nimixChanStatus(unsigned h) { STUB_PAD; (void)h; return -1; }
+__attribute__((weak)) int  nimixWaitUntil(void* items, int n, unsigned long long ns) { STUB_PAD; (void)items; (void)n; (void)ns; return -1; }
 __attribute__((weak)) int  nimixWait(void* items, int n, unsigned ticks) { STUB_PAD; (void)items; (void)n; (void)ticks; return -1; }
 __attribute__((weak)) int  nimixChanWriteBatch(unsigned h, const void* r, int len, int count) { STUB_PAD; (void)h; (void)r; (void)len; (void)count; return -1; }
 __attribute__((weak)) int  nimixChanReadBatch(unsigned h, void* r, int cap, void* info) { STUB_PAD; (void)h; (void)r; (void)cap; (void)info; return -1; }

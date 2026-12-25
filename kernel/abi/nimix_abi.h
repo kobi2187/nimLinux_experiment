@@ -113,6 +113,10 @@ int nimixChanStatus(NimixHandle h);                    /* bit 0: a message is wa
  * channel write or close wakes it, and it runs at once. */
 typedef struct { NimixHandle handle; unsigned ready; } NimixWaitItem;
 int nimixWait(NimixWaitItem* items, int n, unsigned ticks);
+/* The same until a moment on the time page's clock (nanoseconds, nimix_now_ns), not a number of ticks. n = 0 only sleeps. It wakes at
+ * that moment even when others are busy, but can cut into their turns for only 2 ms in every 10. -1: this machine has no
+ * fine clock (use nimixWait). */
+int nimixWaitUntil(NimixWaitItem* items, int n, unsigned long long ns);
 
 /* Batches: a stream crosses as one call per burst. Records are packed back to back, each a 16-bit
  * little-endian length then that many bytes (<= 256). A channel is the session ring: there is no

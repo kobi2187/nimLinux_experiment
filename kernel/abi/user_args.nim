@@ -68,6 +68,7 @@ const ArgSpecs* = [
   b(42, 1, 2), st(42, 3, 52, optional = true), # chanWrite(h, data, len, sendList): data read; list read
   b(43, 1, 2, wr = true), st(43, 3, 48, optional = true, wr = true),  # chanRead(h, buf, cap, info)
   b(47, 0, 1, elem = 8, wr = true),            # wait(items, n, ticks): n x (handle, ready)
+  b(55, 0, 1, elem = 8, wr = true),            # waitUntil(items, n, ns)
   b(48, 1, 2),                                 # chanWriteBatch(h, buf, len, count): records read
   b(49, 1, 2, wr = true), st(49, 3, 16, optional = true, wr = true),  # chanReadBatch(h, buf, cap, info)
   ss(51, 1), ss(51, 2), st(51, 3, SpawnReqBytes),

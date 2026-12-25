@@ -319,6 +319,8 @@ ISR_NOERR 44; ISR_NOERR 45; ISR_NOERR 46; ISR_NOERR 47
 
 /* 48: a task inside the kernel gives the CPU away (kernel/task_switch.nim) */
 ISR_NOERR 48
+/* 49: the one-shot timer (drivers/lapic.nim); 50: its ghost interrupts */
+ISR_NOERR 49; ISR_NOERR 50
 
 /* contextSwitch — the one task switch (kernel/task_switch.nim), called inside the interrupt frame of the outgoing
  * task. Saves the registers a C function must preserve, and RSP; loads those of the incoming task. The return

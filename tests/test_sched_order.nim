@@ -8,13 +8,17 @@ import ../kernel/process_table
 proc spawnN(n: int; cls = tcApp) =
   for _ in 0 ..< n: doAssert procSpawn("t", nil, cls, 0) >= 0
 
+const TickNs = 10_000_000'u64
+var ns: uint64                                # now, on the fine clock; a tick is due at every multiple of TickNs
+
 proc reset(n: int) =
   procTableInit()
-  procTable.woke = false; procTable.midTick = false; procTable.stats = SchedulerStats()
+  procTable.stats = SchedulerStats()
   mockTicks = 1
+  ns = TickNs
   spawnN(n)
   let first = procPickNext(procTable)
-  procTake(procTable, first, atTick = true, byTurn = true)
+  procTake(procTable, first, swTick, ns)
 
 proc cur(): int = int(procTable.current)
 
@@ -37,8 +41,8 @@ proc check() =
 
 proc between() =
   var byTurn = false
-  let next = if procTable.currentCanRun: procPickWoken(procTable) else: procPickOnBlock(procTable, byTurn)
-  if next >= 0 and int(next) != cur(): procTake(procTable, next, atTick = false, byTurn = byTurn)
+  let next = if procTable.currentCanRun: procPickWoken(procTable) else: procPickOnBlock(procTable, ns, byTurn)
+  if next >= 0 and int(next) != cur(): procTake(procTable, next, if byTurn: swTurn else: swAhead, ns)
   check()
 
 proc wake(slot: int) =
@@ -51,10 +55,38 @@ proc blockCur(ticks = 0'u64) =                # 0: until woken
 
 proc tick() =
   inc mockTicks
+  ns = mockTicks * TickNs
+  procTickCurrent(procTable)
   procWakeExpired(procTable)
-  let next = procPickAtTick(procTable)
-  if next >= 0: procTake(procTable, next, atTick = true, byTurn = true)
+  let next = procPickAtTick(procTable, ns)
+  if next >= 0: procTake(procTable, next, swTick, ns)
   check()
+
+proc alarm() =
+  procWakeDue(procTable, ns)
+  let next = procPickAtLimit(procTable, ns)
+  if next >= 0:
+    procTake(procTable, next, swLimit, ns)
+    check()
+  else: between()
+
+proc napCur(howLong: uint64) =
+  procSleepUntilNs(cur(), ns + howLong)
+  between()
+
+proc compute(howLong: uint64): bool =
+  ## The current task computes for this long. False: something took the CPU from it (or it is not running at all).
+  let me = cur()
+  let done = ns + howLong
+  while true:
+    let nextTick = (mockTicks + 1) * TickNs
+    let at = max(ns, min(nextTick, procNextAlarm(procTable)))
+    if done < at:
+      ns = done
+      return procTable.currentCanRun
+    ns = at
+    if at == nextTick: tick() else: alarm()
+    if cur() != me: return false
 
 block wokenRunsAtOnce:
   reset(3)
@@ -123,42 +155,180 @@ block lowerClassDoesNotInterrupt:
   blockCur(); doAssert cur() == app
   wake(server); doAssert cur() == server
 
-# A victim that only computes, against programs that do whatever they can to keep the CPU: wake each other, block at
-# any moment, sleep to just the next tick. The victim must get whole ticks, tick to tick, in every stretch.
-proc victimShare(others, ticks: int; strategy: proc(): void): int =
-  ## Longest stretch of ticks in which the victim (task 0) did not run from one tick to the next.
-  reset(others + 1)
-  var lastFull = mockTicks
-  for _ in 0 ..< ticks:
-    let ranAtStart = cur() == 0
-    var always = ranAtStart
-    if not ranAtStart: strategy()
+block aNapEndsOnTime:
+  # 0 naps for 2 ms while 1 and 2 only compute: it runs at the very moment, not at a tick
+  reset(3)
+  while cur() != 0: tick()
+  for _ in 0 ..< 4:
+    let t = ns + 2_000_000
+    napCur(2_000_000)
+    doAssert cur() != 0
+    let busy = cur()
+    discard compute(5_000_000)
+    doAssert cur() == 0 and ns == t, "the program does not run at the moment its sleep ends"
+    napCur(100_000_000)
+    doAssert cur() == busy, "the turn it cut into goes on"
+    discard compute(20_000_000)
+    while cur() != 0: discard compute(20_000_000)
+
+block theLimit:
+  reset(2)
+  while cur() != 0: tick()
+  napCur(1_000_000)
+  discard compute(5_000_000)
+  doAssert cur() == 0
+  let t = ns
+  discard compute(8_000_000)                  # wants 8 ms of the other's turn
+  doAssert cur() == 1 and ns == t + MaxCutNs, "it was not stopped at its limit"
+  doAssert procTable.stats.clockStops == 1
+
+block onItsAccount:
+  # What a napper wakes runs on its account: two of them cannot take more than one.
+  reset(3)
+  while cur() != 2: tick()
+  blockCur()                                  # 2 waits for a message
+  while cur() != 0: tick()
+  napCur(1_000_000)
+  doAssert cur() == 1
+  discard compute(5_000_000)
+  doAssert cur() == 0
+  let t = ns
+  discard compute(500_000)
+  wake(2); doAssert cur() == 2
+  discard compute(9_000_000)
+  doAssert cur() == 1 and ns == t + MaxCutNs, "the woken program ran past the limit of the one that woke it"
+
+proc startOfTurnOf(slot: int) =
+  tick()
+  while cur() != slot: tick()
+
+proc computeUntil(moment: uint64) =
+  while ns < moment: discard compute(moment - ns)
+
+block theLimitForAll:
+  # The naps of five programs end at one moment, in the turn of 0, and each wants far more than its share.
+  const Moment = 200_500_000'u64
+  reset(6)
+  for i in 1 .. 5:
+    startOfTurnOf(i)
+    napCur(Moment - ns)
+  computeUntil(Moment)
+  doAssert cur() != 0
+  while cur() != 0: discard compute(9_000_000)
+  doAssert ns == Moment + MaxCutAllNs, "together they took " & $(ns - Moment) & " ns of one turn"
+
+block napsAddUp:
+  # Many short cuts count like one long one.
+  reset(2)
+  startOfTurnOf(0)
+  napCur(TickNs + 1_000_000)                  # it wakes in the turn of 1
+  while cur() != 0: discard compute(100_000)
+  let turn = mockTicks
+  var took = 0'u64
+  while mockTicks == turn:
+    let t = ns
+    if cur() != 0: discard compute(100_000)
     else:
-      between()                               # it makes a syscall: nobody may use that to take its turn
-      always = cur() == 0
-    if always: lastFull = mockTicks + 1
-    tick()
-    result = max(result, int(mockTicks - lastFull))
+      let goesOn = compute(300_000)
+      took += ns - t
+      if goesOn: napCur(10_000)
+  doAssert took <= MaxCutNs, "a napping program took " & $took & " ns of one turn"
+
+block aCutDoesNotEndTheTurn:
+  # A turn begins 50 us before a tick, a napping program cuts in, the tick comes: it is still the same turn.
+  const Edge = 20 * TickNs
+  reset(4)
+  startOfTurnOf(3)
+  napCur(Edge - 30_000 - ns)
+  computeUntil(Edge - 50_000)
+  blockCur()
+  let victim = cur()                          # and the fourth program is next in the ring
+  computeUntil(Edge - 30_000)
+  doAssert cur() == 3
+  computeUntil(Edge)
+  doAssert cur() == victim, "the tick took a turn away that had only just begun"
+
+block oldClaimsDoNotInterrupt:
+  # One call wakes three programs just before a tick. The turn after it belongs to whoever the ring gives it to.
+  reset(5)
+  for i in 1 .. 3:
+    startOfTurnOf(i)
+    blockCur()
+  startOfTurnOf(4)
+  for i in 1 .. 3: procWake(i)
+  tick()
+  let owner = cur()
+  between()
+  doAssert cur() == owner, "a program woken before the tick took the turn after it"
+
+# A victim that only computes, against programs that do whatever they can to keep the CPU: wake each other, block at
+# any moment, sleep to just the next tick, nap for a microsecond. The victim's turn must come round, and be worth at
+# least half a tick.
+const
+  Victim = 0
+  CallNs = 1_000'u64                          # what a syscall costs an attacker
+
+proc attack(others, ticks: int; act: proc()): tuple[worst: uint64, share: float] =
+  ## The least the victim got in any 2 * (others + 1) + 1 ticks in a row, and its share of the whole time.
+  reset(others + 1)
+  let window = 2 * (others + 1) + 1
+  var got = newSeq[uint64](ticks + 2)         # per tick
+  let start = mockTicks
+  while mockTicks - start < uint64(ticks):
+    let t0 = ns
+    let slotOfTime = int(mockTicks - start)
+    if cur() == Victim and procTable.currentCanRun:
+      discard compute(1_000_000)
+      got[slotOfTime] += ns - t0
+      if cur() == Victim: between()           # it makes a syscall: nobody may use that to take its turn
+    elif procTable.currentCanRun: act()
+    else: discard compute(1_000_000)          # nobody can run
+  result.worst = high(uint64)
+  var total = 0'u64
+  for i in 0 ..< ticks: total += got[i]
+  for i in 0 .. ticks - window:
+    var sum = 0'u64
+    for j in i ..< i + window: sum += got[j]
+    result.worst = min(result.worst, sum)
+  result.share = float(total) / float(uint64(ticks) * TickNs)
 
 block nobodyIsStarved:
-  for seed in 1 .. 300:
+  for seed in 1 .. 100:
     var r = initRand(seed)
     let others = 1 + r.rand(5)
-    let worst = victimShare(others, 400, proc() =
-      for _ in 0 .. r.rand(12):
-        if cur() == 0: break                  # the victim has it: only a tick takes it away
-        case r.rand(4)
-        of 0: wake(1 + r.rand(others - 1))
-        of 1: blockCur(uint64(r.rand(2)))
-        of 2: (procWake(1 + r.rand(others - 1)); blockCur())
-        of 3: (for i in 1 .. others: procWake(i))   # one call that wakes many, just before the tick
-        else: discard)                        # computes
-    doAssert worst <= 2 * (others + 1), "the victim waited " & $worst & " ticks, with " & $others & " others, seed " & $seed
+    let (worst, share) = attack(others, 100, proc() =
+      if not compute(CallNs + uint64(r.rand([1_000, 50_000, 3_000_000][r.rand(2)]))): return
+      case r.rand(6)
+      of 0: wake(1 + r.rand(others - 1))
+      of 1: blockCur(uint64(1 + r.rand(1)))
+      of 2: (procWake(1 + r.rand(others - 1)); blockCur(3))
+      of 3: (for i in 1 .. others: procWake(i))    # one call that wakes many
+      of 4: napCur(uint64(r.rand(5_000)))
+      of 5: napCur(uint64(r.rand(12_000_000)))
+      else: discard)
+    doAssert worst >= TickNs div 2, "the victim got only " & $worst & " ns in a round, with " & $others & " others, seed " & $seed
+    doAssert share >= 0.45 / float(others + 1), "the victim got " & $share & " of the time, with " & $others & " others, seed " & $seed
 
 block nobodyLeavesOnlyCrumbs:
-  # Two programs compute through a whole tick and sleep just before the next one: the victim's turns come just
-  # before a tick. It must keep the CPU through that tick.
-  let worst = victimShare(2, 300, proc() = (if cur() != 0: blockCur(1)))
-  doAssert worst <= 6, "the victim waited " & $worst & " ticks for a whole one"
+  # Programs that compute until just before each tick and then sleep for a moment: the victim's turns begin just before
+  # a tick. It must keep the CPU through that tick, also when one of them cuts in.
+  for others in 1 .. 4:
+    for nap in [1_000'u64, 60_000, 200_000]:
+      let (worst, share) = attack(others, 100, proc() =
+        let left = (mockTicks + 1) * TickNs - ns
+        if left > 100_000: (if not compute(left - 50_000): return)
+        if compute(CallNs): napCur(nap))
+      doAssert worst >= TickNs div 2 and share >= 0.45 / float(others + 1),
+        "the victim got " & $worst & " ns in a round, " & $share & " of the time; others " & $others & ", nap " & $nap
 
-echo "PASS: a woken task runs at once, and every task keeps its turns"
+block napsTakeNoTurn:
+  # Programs that nap for a microsecond, compute until they are stopped, and nap again.
+  for others in 1 .. 5:
+    let (worst, share) = attack(others, 100, proc() =
+      if not compute(CallNs): return
+      napCur(1)
+      if cur() != Victim: discard compute(3_000_000))
+    doAssert worst >= TickNs div 2 and share >= 0.45 / float(others + 1),
+      "the victim got " & $worst & " ns in a round, " & $share & " of the time; others " & $others
+
+echo "PASS: a woken task runs at once, a nap ends on time, and every task keeps its turns"
