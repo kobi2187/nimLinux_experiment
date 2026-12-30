@@ -67,8 +67,7 @@ def build_tests(disk=None):
         disk_test("exec_ps",    "exec ps.elf",    r"PID\s+CLASS\s+STATE"),
         disk_test("exec_top",   "top",            r"uptime_ticks", timeout=20),
         disk_test("ls_disk",    "ls",             r"notes\.txt", timeout=20),
-        disk_test("fs_server",  "fs_server",      r"ready on 'fs' channel", timeout=30),
-        disk_test("wasm_cat",   "cat notes.txt",  r"read by cat\.wasm through fs_server", timeout=30),
+        disk_test("cat",        "cat notes.txt",  r"printed by cat\.elf", timeout=30),
         disk_test("cat_missing","cat nope.txt",   r"cat: nope\.txt: not found", timeout=30),
     ]
     return tests

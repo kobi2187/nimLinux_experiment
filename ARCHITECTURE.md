@@ -21,7 +21,7 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | scaffold | why it exists | replaced by |
 |----------|---------------|-------------|
 | `kernel/cap/capability.nim` global bearer tokens (64 entries, guessable, no owner check) | first gate for IPC | S1 handle tables |
-| named `ServerChan` with ungated `chanSend`, `capSend` by token | first server IPC | S2 channel endpoints with badges |
+| ~~named `ServerChan` with `chanSend`, `capSend` by token~~ | first server IPC | **removed 2026-12-25**: channels are handles (S2) |
 | event topics by string (`input` readable by anyone) | first pub/sub | S2/K3 device-port clients and wait objects |
 | display ABI as direct syscalls, first-present ownership | first pixels | K3 display port, single client |
 | `nimixFsRead/Write/ReadDir` with ambient paths, whole-file | first file access | V2 file server, directory-scope handles |
@@ -46,10 +46,14 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | Boot info | `arch/common/boot_info.nim` | BUILT | multiboot2 parse → BootInfo |
 | Interrupts | `kern/interrupts.nim` | BUILT | IDT init, ISR registration |
 | PIC | `drivers/pic.nim` | BUILT | pic init, EOI |
-| PIT | `drivers/pit.nim` | BUILT | 100 Hz tick, pitUptimeTicks() |
+| PIT | `drivers/pit.nim` | BUILT | 100 Hz tick counter |
+| One-shot timer | `drivers/lapic.nim` | BUILT | the CPU's own timer: rings at the next moment somebody sleeps until. Devices and the tick still come through the PIC |
+| Task switch | `kernel/task_switch.nim` (who runs next: `kernel/process_table.nim`) | BUILT | the only code that switches tasks: at a tick, at the end of a device interrupt or syscall that woke one, or when a task blocks. Waiting inside the kernel: `blockUntilWoken`, `waitForTick` |
 | Keyboard map | `libnimix/nimix_keymap.h` (C), `input/evdev_keymap.nim` (Nim, the authority) | BUILT | evdev to raylib keys and characters; 1024 golden vectors + raylib's KeyboardKey enum keep the two in step |
 | raylib platform | `tools/raylib_nimix.py` (generated `build/raylib-nimix/`), `apps/c/rldemo` | BUILT | PLATFORM_NIMIX: raylib's memory platform + the display ABI; whole-frame present (damage = V5d); input = V5c |
 | Display ABI | `kernel/display/` (`display.nim`, `display_checks.nim`), syscalls 37-40 (v2: modes), `kernel/abi/nimix_abi.h` | BUILT | a program presents a rect of an owned buffer onto the scanout; implicit ownership; the kernel is still the only GPU toucher (device capabilities R0/R2 will move it) |
+| Disk port | `ipc/ports/disk_port.nim`, `kernel/disk/disk.nim`, `libnimix/nimix_disk.h` | BUILT | raw sectors for the one program granted `disk`, through a buffer it owns, at most 16 per request. One user at a time: while it is held the kernel's FAT code is refused, except to read a program or manifest in order to start it; afterwards it reads the disk afresh |
+| Sound port | `ipc/ports/sound_port.nim`, `kernel/sound/sound.nim`, `libnimix/nimix_sound.h` | BUILT | the speaker, for the one program granted `sound`: blocks of up to 4 KB out of a buffer it owns, copied into the driver's memory. What the holder had queued is dropped when it lets go. The audio server (V10) will be the holder |
 | libnimix | `libnimix/` (README), `apps/c/` | BUILT | the OS layer under picolibc: C programs run on NimixOS; files are the interim whole-file ABI (V2c: fs_server) |
 | picolibc | `vendor/picolibc` (pinned 1.8.12), `tools/picolibc_build.sh` | BUILT (host-verified) | libc + libm for server/app ELFs; the OS layer under it (V2b `libnimix`) is PLANNED |
 | ABI stubs | `kernel/abi/nimix_abi_weak.c` (patchable syscall stubs), `nimix_abi_stub.c` (+ Nim's mini-libc) | BUILT | split so C programs link only the ABI half |
@@ -101,15 +105,12 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 |--------|------|--------|-----------|
 | Capability system | `kernel/cap/capability.nim` | BUILT | capGrant/Revoke/Check, CapRight enum, CapToken |
 | Cap registry | `kernel/cap/cap_registry.nim` | BUILT | named cap lookup |
-| ServerChan | `ipc/server_chan.nim` | BUILT | named channels; server-owned channels bound to a receive capability (`chanCreate`/`capRecv` ABI); allocation-free lookup |
 | Mailbox | `ipc/mailbox.nim` | BUILT | MPSC ring primitive + named registry (2c1484d) |
 | MPSC ring (lock-free) | `ipc/mpsc_ring.nim` | BUILT (no callers) | Vyukov bounded MPSC; candidate SMP backend behind Mailbox's interface (ccfeb6d) |
 | Actor (CPS) | `runtime/actor.nim` | BUILT | suspend/recv/deliver — idiomatic cps park; body = `while true: suspend(); handle(recv())`; dispatcher's concurrency unit |
-| SIP chan | `ipc/sip_chan.nim` | BUILT | SASOS direct-copy channel |
 | Event server | `kernel/event_server.nim` | BUILT | pub/sub, nimixEventSubscribe/Poll |
-| MsgPack (kernel) | `kernel/ipc/msgpack_chan.nim` | BUILT | hand-rolled, no stdlib, `--os:any` |
 | **Buffers (bulk data)** | `ipc/buffers.nim` (frozen API, stub) + `ipc/buffers/` (impl: `state`, `arena`, `ring` BUILT) | **SPAWNED** → `subprojects/buffers/` (B1–B4 done) | `bufCreate/Map/Unmap/Seal/Return/Close`, `msgSend/msgRecv` with ≤4 out-of-band handles (`tmMove/tmLend/tmShare/tmTransit`), `bufRefCheck`, session rings `ringCreate/Push/Submit/Pop` (256 B slots: ≤240 B inline or a 12 B `BufRef`), `budgetAvailable`, per-model `BufEnforcer` hook. Spec: docs/proposals/bulk_data.md (FROZEN) |
-| Region caps (legacy) | `kernel/cap/capability.nim` + `mm/region_allocator.nim` | BUILT, to be replaced | owner ref + last-reference release; `capMayGrantRegion`. App *images* keep regions; the data plane moves to buffers |
+| Region caps (legacy) | `kernel/cap/capability.nim` + `mm/region_allocator.nim` | BUILT, to be replaced | owner ref + last-reference release; no program can ask for one (syscall 21 retired). App *images* keep regions; the data plane moves to buffers |
 
 ### Drivers
 
@@ -152,20 +153,18 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | ramfs | `fs/ramfs.nim` | BUILT (no callers) | RAM block FS at `/ram/`, VFS test double (renamed from littlefs_wearleveling, DECISIONS 2026-10-26) |
 | lwext4 driver | `fs/lwext4.nim` | PLANNED | lwext4 driver for ext4 large files |
 | Metadata B+ Tree | `fs/metadata_db.nim` | PLANNED | Pure Nim B+ Tree for flexible tags |
-| fs_server ELF | `build/apps/fs_server.elf` | PARTIAL | binary exists; boot-from-disk wiring incomplete |
 | Path resolution | — | PLANNED | absolute paths, `.` and `..` handling |
 
 ### Servers (ELF userspace)
 
 | Module | Path | Status | Notes |
 |--------|------|--------|-------|
-| ping_server | `servers/ping/` | BUILT | IPC demo — proves full stack |
 | dispatch_server | `servers/dispatch/` | PARTIAL | **Stage 2 (K2) BUILT**: pure state machine `dispatch2.nim` (access sets from manifests, correlation, QoS ceiling, per-client quotas, per-service queues, sessions), strict MsgPack `mp_strict.nim`, launcher introduction `dispatch_reg.nim`, ring-3 program over handles (`dispatch_server_elf.nim`); attacked in QEMU (`dispatchtest`). Not yet in any real app's path: the file server still speaks the old protocol (V2); no C client header; no session revoke |
-| fs_server | `servers/fs/` | BUILT | ELF; owns `fs`; request `topic\0path\0` → event reply (≤508 B inline) |
+| File server | `servers/files/`, client `apps/nim/nimixos/files_api.nim` | BUILT (not started at boot yet) | ring 3, grants `serve-files` + `disk`; FatFs over the disk port. One MsgPack request shape on a dispatcher session: stat, read, list, replace, append, make folder, remove; contents in a buffer the client lends. Folder rules (`file_path.nim`) decide what a session may read or change; for now they come from whoever starts the server |
 | input_server | — | PLANNED | IRQ1 PS2 → key events → event_server |
 | log_server | — | PLANNED | ring buffer, queryable |
 | roster_server | — | PLANNED | tracks running apps (name, pid, cap) |
-| audio_server | — | PLANNED | virtio-sound + miniaudio CUSTOM backend |
+| Audio server | `servers/audio/`, client `apps/nim/nimixos/audio_api.nim` | BUILT (not started at boot) | ring 3, grants `serve-audio` + `sound`; mixes up to 16 sessions. Requests on a dispatcher session: play (a lent buffer, copied at once), volume, stop, ask. Clients need `grant audio`. No C client yet, so raylib has no sound |
 | app_server | — | PLANNED | window handles, z-order, input routing |
 
 ### Runtime / Loader
@@ -197,6 +196,9 @@ imitate), **PARTIAL**, **TODO**, **DECISION** (waiting on the human).
 | Terminal model + renderer | `term/vt.nim`, `term/term_render.nim` | BUILT | VT100/ANSI subset, damage tracking, incremental render |
 | evdev keymap | `input/evdev_keymap.nim` | BUILT | US layout, shift/caps/ctrl; pure |
 | Framebuffer console | `kernel/console/fb_console.nim`, `console_input.nim` | BUILT | serial mirror → VT → virtio-gpu (damaged rect); shell reads serial + keyboard |
+| Window compositor | `gfx/compositor.nim` | BUILT | window order and damage: which rectangles to repaint, from which window, each pixel once; pure, no user yet (the render server will be) |
+| Command executor on NimixOS | `apps/nim/nimrl` over `bridge/rl_server.nim` | BUILT (test program) | Nim + picolibc + libnimix + raylib in one ELF; the build recipe for the render server is its Makefile rule |
+| Failed checks | `core/failed_check.nim` | BUILT | prints which check failed, in the kernel and in Nim programs with a C library |
 | app_server / WM | — | PLANNED | windows as region caps, BeOS-style |
 | Terminal emulator (GUI app) | — | PLANNED | window app on app_server reusing `term/` + `gfx/` |
 | Desktop env | — | PLANNED | background, icons, taskbar (BeOS Tracker minimal) |
@@ -213,7 +215,7 @@ WASM/ELF app
   │ MsgPack control msg
   ▼
 dispatcher_server  (CPS priority queue, 4 QoS classes)
-  ├─► fs_server      ─── FAT/ext2, region cap reply (zero-copy)
+  ├─► files_server   ─── FAT, lent buffers (zero-copy)
   ├─► net_server     ─── IP/UDP/TCP stack
   ├─► audio_server   ─── virtio-sound + miniaudio
   ├─► input_server   ─── PS/2 → key/mouse events
@@ -221,12 +223,14 @@ dispatcher_server  (CPS priority queue, 4 QoS classes)
 
 kernel scheduler
   ├─ preemptive ring (Realtime > Server > App)
-  ├─ PIT 100 Hz tick → procWakeExpired
+  ├─ PIT 100 Hz tick → sleepers wake; the next in the ring gets its turn
+  ├─ a wake (message, device) → the woken task runs at once
+  ├─ one-shot timer → a sleeper runs at its moment, for at most 2 ms of another's turn
   └─ each model fills SchedulerVTable + IpcVTable
 
 virtio-gpu ← app_server / raylib PLATFORM_CUSTOM backend
 virtio-net ← net_server
-virtio-blk ← fs_server (replaces ATA PIO)
+virtio-blk ← files_server (the disk port)
 virtio-sound ← audio_server
 ```
 
@@ -265,7 +269,7 @@ monolithic model may still link a server in.
 | boot, GDT/IDT/TSS, syscall gate, interrupt dispatch, crash reports | kernel | **yes** | kernel | — |
 | scheduler, process table, task cleanup, user-fault kill | kernel | **yes** | kernel | — |
 | physical/virtual memory, memory windows, regions, user windows | kernel | **yes** | kernel | — |
-| capabilities, server_chan/mailbox transport, event wake | kernel | **yes** (mechanism) | kernel | — |
+| handles and channels, event wake | kernel | **yes** (mechanism) | kernel | — |
 | buffers state + enforcement, ringSubmit | kernel | **yes** | kernel | — |
 | klog + serial crash output | kernel | **yes** (last-resort output) | kernel | — |
 | PIT tick, PIC/IRQ routing, fine clock (V3) | kernel | **yes** | kernel (calibration is boot-time kernel work; *reading* it moves to apps via a time page, V3b) | — |
@@ -278,9 +282,8 @@ monolithic model may still link a server in.
 | **virtio-input, PS/2 keyboard+mouse** | kernel drivers | no | **input_server** | R0 |
 | **virtio-net + Ethernet/IPv4/UDP** | kernel | no | **net_server** | R0 |
 | **virtio-blk** | kernel (polled) | no | blk driver server (or fs_server's) | R0 |
-| **VFS, FatFs, ramfs** | kernel | no | **fs_server** (exists as ELF; still calls kernel FS) | blk in userspace, or lent buffers to a blk server |
+| **VFS, FatFs, ramfs** | kernel | no | **files_server** (built; not started at boot) | ROADMAP 14 and 7 |
 | PCI scan, driver registry, module loader | kernel | partly (config-space access is privileged) | kernel grants PCI-config / MMIO / IRQ / DMA caps; a driver manager server enumerates and spawns | R0 |
-| ping_server kmod, dispatch kmod | kernel modules | no | their ELF servers (both exist) | — |
 | event_server topic registry (pub/sub policy) | kernel | no (wakeups are mechanism) | event server; the kernel keeps notify/wake | Phase E block-on-mailbox |
 | RTC wall clock | kernel driver | no | time service | R0 |
 
@@ -297,7 +300,7 @@ monolithic model may still link a server in.
 | Seam | Tension | Expected move |
 |------|---------|--------------|
 | Address spaces | One shared space; per-region User windows | Stage A buffer page rights per switch → per-app CR3 (Stage B, decided 2026-10-27) |
-| Blocking in syscalls | Interim `sti;hlt` (waitForTick) | Phase E block-on-mailbox / wake-on-deliver |
+| Blocking in syscalls | `blockUntilWoken` gives the CPU away at once | a timeout is a number of ticks or a moment (`nimixWaitUntil`) |
 | Server-owned channel lifetime | Channel + cap survive the owning server's exit | Release on task exit (cap revocation by pid) |
 | Boot sequence | disk mount timing vs server spawn | Milestone 1: resolve open question #1 |
 | Virtio transport | blk driver is MMIO-only; QEMU attaches virtio-blk-pci | SPAWN virtio-pci behind VirtioTransport vtable (2026-06-27); blk+net migrate to vtable |
@@ -364,3 +367,16 @@ monolithic model may still link a server in.
 | 2026-11-17 | Display is a device port: `ipc/ports/display_port`, handler in `kernel/display`, `kernel/ports` generalized to several ports; syscalls 37-40 retired (reserved); `libnimix/nimix_display.h`; first-present display ownership gone | DECISIONS.md §D3 answered |
 | 2026-11-18 | K1: `ipc/ports/contract.nim` + `tools/gen_contract.nim` generate `libnimix/nimix_contract.h` and `tests/libnimix/port_vectors.txt` from the Nim wire types; the C port headers use them | DECISIONS.md §K1 built |
 | 2026-12-01 | K2: dispatcher Stage 2 over handles. Identity is the handle a message arrives on (no pid in the bytes); launcher introduces clients and servers over a registration channel; manifest names `dispatcher`, `serve-files`, `serve-net`; Stage 1 (actor, named channel, pid) retired; `nimixWait` covers 32 handles | DECISIONS.md §K2 dispatcher Stage 2 |
+| 2026-12-24 | File access will be by user approval, revocable while a program runs (was: fixed at spawn); the dispatcher must be able to revoke a session. Ring-3 writes to programs, manifests and policy are refused by name (`fs/protected_names.nim`, stopgap) | DECISIONS.md 2026-12-24 |
+| 2026-12-24 | The dispatcher's messages have one definition, `servers/dispatch/dispatch_wire.nim` (it was split between dispatch2.nim and dispatch_api.nim). `make gen-contract` also writes `libnimix/nimix_dispatch_contract.h`; C programs use `libnimix/nimix_dispatch.h` | DECISIONS.md, C header for the dispatcher |
+| 2026-12-24 | The disk is a device port (`pkDisk`); new port status `psIoError`; new grant `disk`. The C header tests in `tests/libnimix/` now run in `make test` | DECISIONS.md, Disk port |
+| 2026-12-24 | New file server `servers/files` behind the dispatcher, beside the old `servers/fs` (named channel), which goes away with its users. New syscall 54 `nimixBufSize`. The dispatcher looks at servers before clients | DECISIONS.md, File server |
+| 2026-12-24 | The kernel keeps a read-only FAT path for starting programs while the file server holds the disk (the plan was to load them through the server); disk port request `koSettled` | DECISIONS.md, Starting programs |
+| 2026-12-24 | Dispatcher: revoke. Registration messages carry a program number (`who`); new messages revoke (launcher to dispatcher) and SessionRevoked (dispatcher to server). A server must close a revoked session. Channel status bit 0 now means only "a message is waiting" | DECISIONS.md, Taking a service away |
+| 2026-12-24 | New pure library `servers/files/approvals.nim`: what the user approved, per program file and folder. Not connected to anything yet | DECISIONS.md, The approval store |
+| 2026-12-24 | The file server has a second channel, from the launcher: which program may use which folder (`servers/files/program_rules.nim`, `kernel/process/file_access.nim`). `client` in the dispatcher's messages to servers is now the launcher's number for the program | DECISIONS.md, Each program has its own folders |
+| 2026-12-25 | Named channels and the kill call removed: syscalls 4, 5, 12, 16, 17, 28, 29, 35, 36 retired. `ipc/server_chan`, `ipc/sip_chan`, `kernel/ipc/msgpack_chan`, `servers/fs`, `servers/ping` are gone; WASM programs reach no server | DECISIONS.md, No sending by name |
+| 2026-12-25 | Task switching moved from `drivers/pit.nim` to `kernel/task_switch.nim`, and happens on a wake or a block, not only at a tick | DECISIONS.md, A woken program runs at once |
+| 2026-12-25 | Syscall 55 `nimixWaitUntil`; the local APIC is switched on, for its timer only | DECISIONS.md, Sleeping until a moment |
+| 2026-12-25 | New sound port, manifest name `sound`; syscalls 21, 26, 27 retired. Every channel counts for one program, with a limit | DECISIONS.md, Channels have an owner; The speaker needs permission |
+| 2026-12-25 | Audio server `servers/audio` behind the dispatcher; manifest names `audio`, `serve-audio`. `servers/media` is gone | DECISIONS.md, The audio server |

@@ -28,10 +28,13 @@ type
   PortKind* = enum
     pkInput          ## keyboards, mice, tablets (the first port)
     pkDisplay        ## the screen (human, 2026-11-17, D3 option A: only a holder of this handle may draw)
+    pkDisk           ## raw sectors (M3): the holder can read and change every file
+    pkSound          ## the speaker
 
   PortStatus* = enum
     psOk, psPending, psBadOp, psBadArg, psTooBig, psBusy, psNotBound, psPeerGone, psFull, psNoResource,
-    psNoDevice       ## the hardware behind the port is not there
+    psNoDevice,      ## the hardware behind the port is not there
+    psIoError        ## the hardware is there and failed
 
   MsgClass* = enum
     mcRequest, mcReply, mcEvent

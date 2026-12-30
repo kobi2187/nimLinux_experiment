@@ -1,0 +1,3 @@
+# files_server: holds the raw disk and is the file service
+grant serve-files
+grant disk

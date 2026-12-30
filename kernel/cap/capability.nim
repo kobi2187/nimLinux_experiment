@@ -5,7 +5,7 @@ import ../../mm/region_allocator
 
 type
   CapRight* = enum
-    capIpc    ## send/recv on named channels
+    capIpc    ## send/recv on the SASOS model's own channels (every task gets one)
     capFs     ## file system access
     capNet    ## network access
     capAdmin  ## kill other tasks, spawn servers
@@ -43,6 +43,10 @@ proc capTableInit*() =
   gCapTable.nextSerial = 1
   for i in 0 ..< MaxCaps:
     gCapTable.entries[i] = CapEntry(valid: false, token: NullCap, pid: 0, regionSlot: -1)
+
+proc capLiveCount*(): int =
+  for e in gCapTable.entries:
+    if e.valid: inc result
 
 proc makeToken*(serial: uint32; slot: int): CapToken =
   CapToken((uint64(serial) shl 32) or uint64(slot))
@@ -105,17 +109,6 @@ proc capCheck*(tok: CapToken; right: CapRight): bool =
   if slot < 0 or slot >= MaxCaps: return false
   let e = gCapTable.entries[slot]
   e.valid and e.token == tok and e.right == right
-
-proc capMayGrantRegion*(pid: uint32; ownSlot, slot: int): bool =
-  ## Who may mint a capability on region `slot`: the task whose region it is
-  ## (`ownSlot`), or a holder of a capMemGrant capability on that slot.
-  ## A slot number alone confers nothing.
-  if not regionValid(RegionHandle(slot)): return false
-  if slot == ownSlot: return true
-  for e in gCapTable.entries:
-    if e.valid and e.pid == pid and e.regionSlot == slot and e.right == capMemGrant:
-      return true
-  false
 
 proc capRevokeAllOf*(pid: uint32) =
   ## Task exit: revoke every capability `pid` still holds (region caps drop

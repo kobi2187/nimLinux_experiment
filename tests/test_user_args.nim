@@ -46,8 +46,8 @@ proc testBuffers() =
   assert not ok(52, a(7, rlo, 12, 0x2000_0000_0000_0000'u64)), "cap wraps"
   # portEvent(h, buf, cap)
   assert ok(53, a(7, rlo, 256)) and not ok(53, a(7, 0x1000, 256)), "event buffer must be the caller's"
-  # the retired display numbers take no arguments: nothing to check, nothing to widen
-  for nr in 37 .. 40: assert ok(uint64(nr), a(0x1000, 0x2000)), "a retired syscall has no pointer parameters"
+  # retired numbers take no arguments: nothing to check, nothing to widen
+  for nr in [4, 5, 12, 16, 17, 28, 29, 35, 36, 37, 38, 39, 40]: assert ok(uint64(nr), a(0x1000, 0x2000)), "a retired syscall has no pointer parameters"
   echo "PASS: buffer arguments"
 
 proc testStrings() =
@@ -71,11 +71,11 @@ proc testStrings() =
   echo "PASS: string arguments"
 
 proc testStructs() =
-  # bufMsgRecv(tok, buf, len, hs) = 36: hs optional, BufMsgHandlesBytes long
-  assert ok(36, a(1, rlo, 16, 0)), "no handles wanted"
-  assert ok(36, a(1, rlo, 16, rlo + 100)), "handles struct inside"
-  assert not ok(36, a(1, rlo, 16, rlo + 4096 - 8)), "handles struct runs off the end"
-  assert not ok(36, a(1, rlo, 16, 0x1000)), "handles struct in kernel memory"
+  # chanRead(h, buf, cap, info) = 43: info optional, 48 bytes long
+  assert ok(43, a(1, rlo, 16, 0)), "no info wanted"
+  assert ok(43, a(1, rlo, 16, rlo + 100)), "info struct inside"
+  assert not ok(43, a(1, rlo, 16, rlo + 4096 - 8)), "info struct runs off the end"
+  assert not ok(43, a(1, rlo, 16, 0x1000)), "info struct in kernel memory"
   echo "PASS: struct arguments"
 
 proc mockArena(p, n: uint64; write: bool): bool {.nimcall.} =
@@ -86,21 +86,21 @@ proc mockArena(p, n: uint64; write: bool): bool {.nimcall.} =
 proc okA(nr: uint64; args: array[4, uint64]): bool = userArgsOk(nr, args, rlo, rhi, alo, ahi, mockArena)
 
 proc testArenaRights() =
-  # write(buf, len) reads: readable range is enough; chanRecv(name, buf, len) writes: needs write
+  # write(buf, len) reads: readable range is enough; fsRead(path, buf, len) writes: needs write
   arena.put(0, "chan")
   assert okA(0, a(alo, 1024)), "read the readable part"
   assert not okA(0, a(alo, 1025)), "one byte past what the caller may read"
   assert not okA(0, a(alo + 2048, 16)), "an arena block the caller has no rights on"
   region.put(0, "chan")
-  assert okA(5, a(rlo, alo, 512)), "chanRecv into a writable part"
-  assert not okA(5, a(rlo, alo, 513)), "chanRecv into memory the caller may only read (a sealed buffer)"
-  assert not okA(5, a(rlo, alo + 2048, 16)), "chanRecv into a block of another task"
+  assert okA(14, a(rlo, alo, 512)), "fsRead into a writable part"
+  assert not okA(14, a(rlo, alo, 513)), "fsRead into memory the caller may only read (a sealed buffer)"
+  assert not okA(14, a(rlo, alo + 2048, 16)), "fsRead into a block of another task"
   assert okA(7, a(alo)), "a name inside readable arena memory"
   assert not okA(7, a(alo + 2048)), "a name in an arena block the caller has no rights on"
   # a struct the kernel writes needs write; one it reads does not
   assert okA(53, a(7, alo, 256)) and not okA(53, a(7, alo + 600, 256)), "portEvent out: writable only up to 512"
   # the region is always the caller's own: the arena rights callback is not consulted for it
-  assert okA(5, a(rlo, rlo + 100, 100))
+  assert okA(14, a(rlo, rlo + 100, 100))
   echo "PASS: arena rights (read vs write, per block)"
 
 proc testOpaque() =
@@ -136,7 +136,6 @@ proc testSpecCoversVtable() =
         let ptrs = ptrParamCount(t, "pointer")
         let strs = ptrParamCount(t, "cstring")
         assert specStr == strs, "syscall " & fieldName & ": " & $strs & " cstring params, " & $specStr & " string specs (" & t & ")"
-        # a 5-argument syscall (chanCall) loses its last arg at the gate; its replyBuf spec is opaque
         assert specPtr == ptrs, "syscall " & fieldName & ": " & $ptrs & " pointer params, " & $specPtr & " pointer specs (" & t & ")"
         # a refused call must look like a failure to its caller: 0 for token-returning syscalls
         let retsToken = t.contains("): uint32") or t.contains("): uint64") or t.contains("): pointer")

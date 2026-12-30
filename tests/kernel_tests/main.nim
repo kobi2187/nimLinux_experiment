@@ -12,7 +12,6 @@ import ../../tests/test_protocol
 import ../../mm/region_allocator
 import ../../kernel/cap/capability
 import ../../kernel/process_table
-import ../../ipc/server_chan
 import ../../drivers/pit
 import ../../drivers/tsc
 import ../../arch/x86_64/cpu_primitives
@@ -82,30 +81,6 @@ proc testProcSpawnKill() =
 
 proc testProcKillUnknown() =
   check("kill_invalid_slot", not procKill(-1))
-
-# ── ServerChan ────────────────────────────────────────────────────────────────
-
-proc testServerChanRoundTrip() =
-  var ch = serverChanCreate("test.chan")
-
-  var msg: ServerMsg
-  msg.len     = 5
-  msg.data[0] = 0x48  # 'H'
-  msg.data[1] = 0x65  # 'e'
-  msg.data[2] = 0x6C  # 'l'
-  msg.data[3] = 0x6C  # 'l'
-  msg.data[4] = 0x6F  # 'o'
-
-  check("chan_post_ok",    serverChanPost(ch, msg))
-  let got = serverChanRecv(ch)
-  check("chan_recv_some",  got.hasValue)
-  checkEq("chan_recv_len", int(got.value.len), 5)
-  checkEq("chan_recv_d0",  got.value.data[0], 0x48'u8)
-
-proc testServerChanEmptyRecv() =
-  var ch = serverChanCreate("test.empty")
-  let got = serverChanRecv(ch)
-  check("chan_empty_recv_none", not got.hasValue)
 
 # ── Tick / sleep ──────────────────────────────────────────────────────────────
 
@@ -197,9 +172,6 @@ proc kernelTestMain*() =
 
   testProcSpawnKill()
   testProcKillUnknown()
-
-  testServerChanRoundTrip()
-  testServerChanEmptyRecv()
 
   testPitTickAdvances()
 

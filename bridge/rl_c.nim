@@ -5,15 +5,16 @@
 
 import rl_types
 
-const RlSrc = currentSourcePath()[0 ..< currentSourcePath().len - "bridge/rl_c.nim".len] & "vendor/raylib/src/"
-{.passC: "-DPLATFORM_MEMORY -DGRAPHICS_API_OPENGL_SOFTWARE -DSUPPORT_MODULE_RAUDIO=0 -I" & RlSrc.}
-{.passC: "-DRLSW_MAX_FRAMEBUFFERS=512 -DRLSW_MAX_TEXTURES=2048".}  # RUI: a target per widget
-{.compile: RlSrc & "rcore.c".}
-{.compile: RlSrc & "rshapes.c".}
-{.compile: RlSrc & "rtextures.c".}
-{.compile: RlSrc & "rtext.c".}
-{.compile: RlSrc & "rmodels.c".}
-{.passL: "-lm".}
+when not defined(nimixos):        # on NimixOS the program links build/raylib-nimix/librl.a (Makefile)
+  const RlSrc = currentSourcePath()[0 ..< currentSourcePath().len - "bridge/rl_c.nim".len] & "vendor/raylib/src/"
+  {.passC: "-DPLATFORM_MEMORY -DGRAPHICS_API_OPENGL_SOFTWARE -DSUPPORT_MODULE_RAUDIO=0 -I" & RlSrc.}
+  {.passC: "-DRLSW_MAX_FRAMEBUFFERS=512 -DRLSW_MAX_TEXTURES=2048".}  # RUI: a target per widget
+  {.compile: RlSrc & "rcore.c".}
+  {.compile: RlSrc & "rshapes.c".}
+  {.compile: RlSrc & "rtextures.c".}
+  {.compile: RlSrc & "rtext.c".}
+  {.compile: RlSrc & "rmodels.c".}
+  {.passL: "-lm".}
 
 {.push cdecl, importc.}
 proc InitWindow*(w, h: int32; title: cstring)

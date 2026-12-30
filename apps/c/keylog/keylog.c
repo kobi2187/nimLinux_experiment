@@ -5,6 +5,7 @@
  * while the shell's `keytest` feeds keys to the legitimate client. Any key it sees prints "keylog: LEAK".
  * Expected: "keylog: got nothing". */
 #include <stdio.h>
+#include <stdlib.h>
 #include "nimix_abi.h"
 #include "nimix_input.h"
 
@@ -23,7 +24,10 @@ int main(void) {
     unsigned toks[4];
     for (int i = 0; i < 4; i++) toks[i] = nimixEventSubscribe(topics[i]);
     int seen = 0;
-    for (int tick = 0; tick < 40; tick++) {                /* ~4 s */
+    char arg[16] = { 0 };
+    int secs = 4;                                          /* `keylog N` watches N seconds (the demo uses 40) */
+    if (nimixGetArgs(arg, sizeof arg - 1) > 0 && atoi(arg) > 0 && atoi(arg) <= 120) secs = atoi(arg);
+    for (int tick = 0; tick < secs * 10; tick++) {
         unsigned char ev[64];
         for (int i = 0; i < 4; i++)
             while (toks[i] && nimixEventPoll(toks[i], ev, sizeof ev) > 0) seen++;

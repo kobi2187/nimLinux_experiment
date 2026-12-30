@@ -14,6 +14,7 @@ import ../../core/serial
 import ../../drivers/pit
 import ../../drivers/virtio/virtio_gpu
 import ../../arch/x86_64/cpu_primitives
+import ../task_switch
 import ../../gfx/canvas
 import ../../gfx/font_spleen8x16
 import ../../term/vt
@@ -77,9 +78,7 @@ proc fbConsoleSuspend*(on: bool) =
     # it; bounded, so a flusher that died mid-paint cannot hang the display.
     let deadline = pitTicks() + 50
     while gInFlush and pitTicks() < deadline:
-      sti()
-      hlt()
-      cli()
+      waitForTick()
   if not on and gReady:
     gCanvas.clear(XtermPalette[DefaultBg])   # a program's pixels may remain in the margins
     for y in 0 ..< gTerm.rows: gTerm.dirty[y] = true

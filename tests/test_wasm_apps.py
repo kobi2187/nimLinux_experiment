@@ -18,7 +18,7 @@ except ImportError:
     sys.exit(0)
 
 HOST_API = {"serial_write", "sip_exit", "args_get", "event_subscribe",
-            "event_wait", "chan_send"}
+            "event_wait"}
 
 
 class FakeHost:
@@ -26,7 +26,7 @@ class FakeHost:
 
     def __init__(self, args=b"", reply=None):
         self.args, self.reply = args, reply
-        self.out, self.exit_code, self.sent = "", None, []
+        self.out, self.exit_code = "", None
 
     def run(self, path):
         eng = w.Engine()
@@ -50,15 +50,12 @@ class FakeHost:
             b = self.reply[:n]
             mem[0].write(store, b, p)
             return len(b)
-        def chan_send(np_, dp, n):
-            self.sent.append((read(np_, 32).split(b"\0")[0], read(dp, n)))
 
         table = {"serial_write": ([i32, i32], [], serial_write),
                  "sip_exit": ([i32], [], sip_exit),
                  "args_get": ([i32, i32], [i32], args_get),
                  "event_subscribe": ([i32], [i32], event_subscribe),
-                 "event_wait": ([i32, i32, i32], [i32], event_wait),
-                 "chan_send": ([i32, i32, i32], [], chan_send)}
+                 "event_wait": ([i32, i32, i32], [i32], event_wait)}
         imports = []
         for imp in mod.imports:
             assert imp.module == "env" and imp.name in HOST_API, \
@@ -74,31 +71,11 @@ class FakeHost:
         return self
 
 
-def fs_reply(status, data=b""):
-    return status.to_bytes(4, "little", signed=True) + data
-
-
 def main(appdir):
     h = FakeHost().run(f"{appdir}/hello.wasm")
     assert "Hello from a Nim WASM app" in h.out and h.exit_code == 0, h.out
     print("PASS: hello")
 
-    h = FakeHost(args=b"notes.txt", reply=fs_reply(5, b"hello")).run(f"{appdir}/cat.wasm")
-    assert h.sent == [(b"fs", b"fs.reply.cat\0notes.txt\0")], h.sent
-    assert h.out == "hello" and h.exit_code == 0, (h.out, h.exit_code)
-    print("PASS: cat — protocol request + prints reply data")
-
-    h = FakeHost(args=b"nope", reply=fs_reply(-1)).run(f"{appdir}/cat.wasm")
-    assert "not found" in h.out and h.exit_code == 1, h.out
-    print("PASS: cat — missing file")
-
-    h = FakeHost(args=b"notes.txt").run(f"{appdir}/cat.wasm")
-    assert "no reply from fs_server" in h.out and h.exit_code == 1, h.out
-    print("PASS: cat — server not running")
-
-    h = FakeHost().run(f"{appdir}/cat.wasm")
-    assert "usage" in h.out and h.exit_code == 1 and not h.sent, h.out
-    print("PASS: cat — usage")
     print("All WASM app tests passed.")
 
 

@@ -1,0 +1,3 @@
+# audioclient: plays through the audio server (and attacks it)
+grant dispatcher
+grant audio

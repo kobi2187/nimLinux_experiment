@@ -1,13 +1,12 @@
 # HANDOFF.md — Session Exit Note
 
-Last updated: 2026-11-17 (later). (Rewritten each session; older notes are in git history.)
+Last updated: 2026-12-25. (Rewritten each session; older notes are in git history.)
 
-Result (b) is delivered: the keyboard/mouse path is a typed device port (`ipc/ports`, `kernel/ports`), held by one
-program at a time through a handle the launcher moves from the console on `grant input`; the global `input` topic and
-the PS/2 topics are gone; `keyboard-isolation` shows a keylogger sees nothing. Also this session: result (a) (the
-39-test device suite passes on all three kernels), a static-checking audit, K3 layer 1, AGENTS.md revised (STEP BACK,
-VERIFY, question template, engineering principles). Next, by the picture in STATE.md: the display port the same way
-(M1, replaces first-present display), PS/2 routed into the input port (R3b), then the questions that need you
-(K1 contract/IDL; E1 event server; users). Watch the low-memory budget (kernel image ends near 29 MB; regions start at 32 MB).
-
-Later the same day: D3 was answered (handle-only display, Option A) and built: the display is a typed device port like input; syscalls 37-40 are retired; every graphical app needs `grant display`; `overlay` shows a program with no grant cannot draw. Screen capture is decided (compositor-held, Option A) but waits for the render server. Open for the human: number of people (per-user token list), K1 contract/IDL.
+ROADMAP 1 to 6 and 8 to 13 are done, and 14 in part, all in PR #15 (draft). A file server in ring 3 (`servers/files`) holds the disk and serves
+files behind the dispatcher; each program has its own folders there, and a service or a folder can be taken away while the program runs.
+Newest: an audio server (`servers/audio`, try `audiotest`) plays several programs at once; raylib does not use it yet. Before that: one program can no longer take every message channel, and only a program granted `sound` can play (`ipc/ports/sound_port.nim`). Earlier: the render server's command executor runs on NimixOS as a Nim program with raylib (`nimrl`), and the window compositor exists as a
+tested library (`gfx/compositor.nim`). Before them: a program can sleep until a moment (`nimixWaitUntil`, `drivers/lapic.nim`), and a woken program runs at once instead of at the next
+10 ms tick (`kernel/task_switch.nim`). Also: the named channels and the kill call are gone, so a program can no longer send to a server it was not given or end another program;
+`kill <pid>` is a shell command. Still open to every program until task 7: the old file calls (`ls`, `cat` and `libnimix/fs.c` use them), and the
+event topics (E1). The file server is not started at boot, and only the test command `filetest` approves anything. The numbered roadmap has nothing left that needs no answer; sound for raylib (rest of BACKLOG V10) and the known bugs do not need one. Blocked on the human: whether the user approves an app's permission list or the list is enough (answer 2026-12-25: "I don't know yet"; the prompt in 14, then 7), where approvals
+are saved, user switching and login, urgent service, `main`, S8c, V6.

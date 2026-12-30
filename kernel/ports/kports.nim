@@ -54,7 +54,7 @@ proc resetLink(kind: PortKind) =
   gLinks[kind] = directLink(gModules[kind])
   case kind
   of pkInput: gInputEmit = directEmitter(addr gLinks[pkInput])
-  of pkDisplay: discard
+  of pkDisplay, pkDisk, pkSound: discard                     # no events, so nothing to emit through
 
 proc kportInstallModule*(kind: PortKind; handler: Handler; onReleased: proc() {.nimcall.} = nil) =
   ## The owner of a device module installs it (hook inversion: this module does not import the device).
@@ -90,6 +90,8 @@ proc kportInit*() =
   for k in PortKind: gModules[k] = DeviceModule(handler: refusingHandler, ctx: nil)
   kportInstallModule(pkInput, inputHandler)
   kportInstallModule(pkDisplay, refusingHandler)    # replaced by kernel/display's module at its init
+  kportInstallModule(pkDisk, refusingHandler)       # replaced by kernel/disk's module at its init
+  kportInstallModule(pkSound, refusingHandler)      # replaced by kernel/sound's module at its init
   chSetDestroyHook(kportOnDestroyed)
   gPortProbe = portProbe
 
@@ -122,6 +124,10 @@ proc kportConsoleEnsure*(task: int) =
 proc kportConsoleHandle*(kind: PortKind): Handle = gConsoleH[kind]   ## what the launcher moves to a program granted it
 
 proc kportConsoleHolds*(kind: PortKind; task: int): bool = kportHolds(kind, task, gConsoleH[kind])
+
+proc kportHeldByProgram*(kind: PortKind): bool =
+  ## Somebody holds the port and it is not the console: it has been moved to a program.
+  portHeld(gReg, kind) and not (gConsoleTask >= 0 and kportConsoleHolds(kind, gConsoleTask))
 
 # ── the device module's feed (IRQ context) ────────────────────────────────────
 
@@ -183,7 +189,7 @@ proc abiPortCall*(h: uint32; buf: pointer; len: int; cap: int): int {.nimcall.} 
     putPayload(rep, uint8(ord(kind)))              # answered here, for every port alike
   else:
     case kind
-    of pkInput, pkDisplay:                          # both are direct links today; the device module answers
+    of pkInput, pkDisplay, pkDisk, pkSound:                  # all are direct links today; the device module answers
       var q = req
       let fl = disableInterrupts()
       var s = submit(gLinks[kind], gHs, gCh, q)
@@ -205,7 +211,7 @@ proc abiPortEvent*(h: uint32; buf: pointer; cap: int): int {.nimcall.} =
   var m: PortMsg
   var got = false
   case kind
-  of pkInput, pkDisplay:                            # the display has no events: its ring stays empty
+  of pkInput, pkDisplay, pkDisk, pkSound:                    # only input has events: the other rings stay empty
     let fl = disableInterrupts()
     got = nextEvent(gLinks[kind], gHs, gCh, m)
     restoreInterrupts(fl)

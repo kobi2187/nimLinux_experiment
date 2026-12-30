@@ -12,6 +12,7 @@
 
 import ../core/serial
 import ../drivers/pit
+import ../drivers/pic
 import ../drivers/virtio/virtio_gpu
 import ../drivers/virtio/virtio_snd
 import ../drivers/virtio/virtio_net
@@ -22,6 +23,7 @@ import ../drivers/net/udp
 import ../kernel/ports/kports
 import ../kernel/handles/khandles
 import ../ipc/ports/input_port
+import ../ipc/ports/port
 import ../arch/x86_64/cpu_primitives
 
 const
@@ -33,7 +35,7 @@ const
   # ~0.5 s rounded up to whole periods (the device holds a partial one back).
   ToneFrames = (SampleRate * 2 + ChunkBytes - 1) div ChunkBytes * ChunkBytes div 4
 
-var toneBuf: array[ToneFrames * 4, byte]  # S16LE stereo, identity-mapped (DMA-able)
+var toneBuf: array[ToneFrames * 4, byte]  # S16LE stereo
 var frameBuf: array[128, byte]
 
 proc say(s: string) =
@@ -60,6 +62,8 @@ proc testGpu() =
 proc testSnd() =
   if not gSnd.ready:
     say("devtest snd: not available\n"); return
+  if kportHeldByProgram(pkSound):
+    say("devtest snd: a program holds the speaker\n"); return
   let half = SampleRate div (2 * ToneHz)   # samples per half period
   for i in 0 ..< ToneFrames:
     let v = if (i div half) mod 2 == 0: 8000'i16 else: -8000'i16
@@ -124,7 +128,7 @@ proc testInput() =
       inc seen
     else:
       hlt()
-  say("devtest input: done, events="); sayInt(seen); say(" devices="); sayInt(int64(gInputCount)); say(" irq-events="); sayInt(int64(gInputs[0].evCount)); say("\n")
+  say("devtest input: done, events="); sayInt(seen); say(" devices="); sayInt(int64(gInputCount)); say(" irq-events="); sayInt(int64(gInputs[0].evCount)); say(" ghost-irqs="); sayInt(int64(gGhostIrqs)); say("\n")
 
 proc crashPageFault() {.noinline.} =
   let p = cast[ptr uint64](0x7FFF_DEAD_0000'u64)   # unmapped

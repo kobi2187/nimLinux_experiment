@@ -13,6 +13,16 @@ proc testVectorMapping() =
   assert irqToVector(15) == 0x2F'u8, "IRQ15 → 0x2F"
   echo "PASS: PIC vector mapping"
 
+proc testGhostIrqs() =
+  for irq in 0'u8 .. 15'u8:
+    assert irqOrigin(irq, 0x80) == irqReal, "a line that is in service is real"
+    if irq notin [7'u8, 15'u8]: assert irqOrigin(irq, 0) == irqReal, "only 7 and 15 can be ghosts"
+  assert irqOrigin(7, 0) == irqGhostMaster
+  assert irqOrigin(15, 0) == irqGhostSlave
+  assert irqOrigin(15, 0x7F) == irqGhostSlave, "other lines in service do not make 15 real"
+  echo "PASS: ghost interrupts on lines 7 and 15"
+
 when isMainModule:
+  testGhostIrqs()
   testVectorMapping()
   echo "All PIC tests passed."

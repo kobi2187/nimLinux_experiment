@@ -7,6 +7,8 @@ import ../ipc/handles/channel
 import ../ipc/ports/port
 import ../ipc/ports/input_port
 import ../ipc/ports/display_port
+import ../ipc/ports/disk_port
+import ../ipc/ports/sound_port
 import ../ipc/ports/link
 
 var
@@ -302,3 +304,47 @@ suite "display port":
     check checkInvariants(reg, hs) == ""
     hsCloseAll(hs, 1, onDestroyed)
     check not portHeld(reg, pkDisplay) and portHeld(reg, pkInput)
+
+  test "a disk request stays inside the disk and the buffer, whatever numbers it carries":
+    const Disk = 1000'u64
+    const Buf = 16'u64 * 512
+    proc io(sector: uint64; count: uint32; offset: uint32 = 0): PortStatus =
+      checkDiskIo(DiskIoWire(sector: sector, count: count, handle: 1, offset: offset), Disk, Buf)
+    check io(0, 1) == psOk and io(999, 1) == psOk and io(984, 16) == psOk
+    check io(0, 0) == psBadArg
+    check io(0, 17) == psTooBig and io(0, high(uint32)) == psTooBig
+    check io(1000, 1) == psBadArg and io(985, 16) == psBadArg
+    check io(high(uint64), 1) == psBadArg and io(high(uint64) - 7, 16) == psBadArg     # the sum would wrap to a small number
+    check io(0, 15, 512) == psOk and io(0, 16, 1) == psBadArg and io(0, 1, high(uint32)) == psBadArg
+    check checkDiskIo(DiskIoWire(sector: 0, count: 1), 0, Buf) == psBadArg             # an empty disk
+    check checkDiskIo(DiskIoWire(sector: 0, count: 2), Disk, 1023) == psBadArg         # a buffer that is one byte short
+    # every accepted request is inside both, for values around every edge
+    for sector in [0'u64, 1, 983, 984, 985, 999, 1000, 1001, high(uint64) - 15, high(uint64)]:
+      for count in [0'u32, 1, 2, 15, 16, 17, high(uint32)]:
+        for offset in [0'u32, 1, 511, 512, 7680, 7681, 8191, 8192, high(uint32)]:
+          if io(sector, count, offset) == psOk:
+            check sector < Disk and sector + count <= Disk and uint64(offset) + uint64(count) * 512 <= Buf
+
+  test "a play request is whole frames, at most a block, and inside the buffer":
+    const Buf = 8192'u64
+    proc play(offset, bytes: uint32; buf = Buf): PortStatus =
+      checkSoundPlay(SoundPlayWire(handle: 1, offset: offset, bytes: bytes), 4, 4096, buf)
+    check play(0, 4) == psOk and play(0, 4096) == psOk and play(4096, 4096) == psOk and play(8188, 4) == psOk
+    check play(0, 0) == psBadArg and play(0, 3) == psBadArg and play(0, 4095) == psBadArg
+    check play(0, 4100) == psTooBig and play(0, high(uint32) - 3) == psTooBig
+    check play(0, 4096, 4095) == psBadArg and play(0, 4, 0) == psBadArg
+    for offset in [0'u32, 1, 4095, 4096, 4097, 8188, 8189, 8192, high(uint32) - 3, high(uint32)]:
+      for bytes in [0'u32, 4, 8, 4092, 4096, 4100, high(uint32) - 3]:
+        if play(offset, bytes) == psOk: check bytes > 0 and bytes <= 4096 and uint64(offset) + bytes <= Buf
+
+  test "sound requests are recognised, and an unknown one is refused":
+    var op: SoundOp
+    for o in SoundOp: check soundOpOf(soundRequest(o), op) == psOk and op == o
+    check soundOpOf(PortMsg(cls: mcRequest, op: uint16(ord(high(SoundOp)) + 1)), op) == psBadOp
+    check soundOpOf(PortMsg(cls: mcEvent, op: 0), op) == psBadArg
+
+  test "disk requests are recognised, and an unknown one is refused":
+    var op: DiskOp
+    for o in DiskOp: check diskOpOf(diskRequest(o), op) == psOk and op == o
+    check diskOpOf(PortMsg(cls: mcRequest, op: uint16(ord(high(DiskOp)) + 1)), op) == psBadOp
+    check diskOpOf(PortMsg(cls: mcEvent, op: 0), op) == psBadArg

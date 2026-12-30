@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0
  * nimix_wasm_rt.c — the libc corner Nim's runtime needs, inside a WASM app.
  * Linked into every Nim WASM app so the module imports ONLY NimixOS host
- * calls (env.serial_write, env.chan_send, ...), never libc.
+ * calls (env.serial_write, env.args_get, ...), never libc.
  */
 typedef unsigned long size_t;
 

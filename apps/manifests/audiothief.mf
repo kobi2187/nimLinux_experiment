@@ -1,0 +1,2 @@
+# audiothief: audioclient under another name, without the audio grant
+grant dispatcher

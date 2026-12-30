@@ -1,4 +1,4 @@
 NimixOS notes
-- regular apps are WASM (sandboxed, capability-limited)
+- regular apps are WASM (sandboxed, they reach nothing they were not given)
 - system tools and servers are ELF (ring 3, own channels)
-This file was read by cat.wasm through fs_server.
+This file was printed by cat.elf.

@@ -1,0 +1,3 @@
+# hoptest: starts an echo server and two busy programs
+grant spawn
+grant input     # `hoptest keys`

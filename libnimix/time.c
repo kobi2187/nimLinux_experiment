@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0
  * libnimix part 2 of 3: time. clock_gettime and gettimeofday read the kernel's
- * time page with the program's own rdtsc (no syscall); nanosleep sleeps whole
- * PIT ticks and finishes the last stretch precisely. */
+ * time page with the program's own rdtsc (no syscall); nanosleep is
+ * nimixWaitUntil with nothing to wait for. */
 #include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <time.h>
 #include <sys/time.h>
@@ -72,11 +73,7 @@ int gettimeofday(struct timeval *tv, void *tz) {
     return 0;
 }
 
-/* A tick-based sleep ends on a tick edge, anywhere within one tick of the
- * request: sleep all but the last two ticks, then yield in a loop until the
- * moment. The sleep never ends EARLY (the clock decides), but yielding only
- * returns on the scheduler's tick, so it can end up to one tick (10 ms) late.
- * Sub-tick precision needs a one-shot timer (LAPIC/TSC-deadline): not built. */
+/* Sleeps on the kernel's fine clock: never too short, and not rounded up to a tick. On a machine without one, whole ticks. */
 int nanosleep(const struct timespec *req, struct timespec *rem) {
     if (rem) { rem->tv_sec = 0; rem->tv_nsec = 0; }
     if (req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= (long)NS_PER_SEC) {
@@ -85,8 +82,7 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
     }
     unsigned long long ns = (unsigned long long)req->tv_sec * NS_PER_SEC + (unsigned long long)req->tv_nsec;
     unsigned long long target = nimix_now_ns() + ns;
-    unsigned long long ticks = ns / NS_PER_TICK;
-    if (ticks > 2) nimixSleep(ticks - 2);
-    while (nimix_now_ns() < target) nimixYield();
+    if (nimixWaitUntil(NULL, 0, target) == 0) return 0;
+    nimixSleep(ns / NS_PER_TICK + 1);
     return 0;
 }

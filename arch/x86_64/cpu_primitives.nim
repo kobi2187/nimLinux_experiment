@@ -179,6 +179,11 @@ proc hlt*() {.inline.} =
   ## Halt CPU until next interrupt
   {.emit: """asm volatile("hlt");""".}
 
+proc idleUntilInterrupt*() {.inline.} =
+  ## Sleep until an interrupt has been handled, and return with interrupts off. `sti` takes effect only after the
+  ## next instruction, so an interrupt cannot slip in between it and `hlt` and leave the CPU asleep.
+  {.emit: """asm volatile("sti; hlt; cli" ::: "memory");""".}
+
 proc interruptsEnabled*(): bool {.inline.} =
   ## Check if interrupts are enabled
   var flags: uint64

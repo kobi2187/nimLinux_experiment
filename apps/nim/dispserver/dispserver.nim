@@ -11,7 +11,7 @@ proc nimixSleep(ticks: uint64) {.importc, cdecl.}
 proc appMain*() {.exportc.} =
   nimixAppInit()
   write("dispserver: ready\n")
-  var sess: array[4, uint32]
+  var sess, ids: array[4, uint32]
   var running = true
   while running:
     var items: array[5, WaitItem]
@@ -36,10 +36,13 @@ proc appMain*() {.exportc.} =
         var placed = false
         for i in 0 ..< 4:
           if sess[i] == 0 and m.handle != 0:
-            sess[i] = m.handle
+            sess[i] = m.handle; ids[i] = m.session
             placed = true
             break
         if not placed and m.handle != 0: discard nimixHandleClose(m.handle)
+      of mkSessionRevoked:
+        for i in 0 ..< 4:
+          if sess[i] != 0 and ids[i] == m.session: discard nimixHandleClose(sess[i]); sess[i] = 0
       of mkBad, mkReply, mkOpened: write("dispserver: unexpected message\n")
     for i in 0 ..< 4:
       if sess[i] == 0: continue
@@ -58,5 +61,6 @@ proc appMain*() {.exportc.} =
           discard writeRaw(sess[i], buf.toOpenArray(0, got - 1))
       elif (nimixChanStatus(sess[i]) and 2) != 0:
         discard nimixHandleClose(sess[i]); sess[i] = 0
+        discard sessionClosed(NimixBootstrap, ids[i])      # a test server: if it is lost, only the count is wrong
   write("dispserver: stopped\n")
   nimixExit(0)

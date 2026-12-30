@@ -9,6 +9,7 @@
 
 import virtio_regs
 import virtqueue
+import virtio_wait
 import virtio_gpu_cmds
 import virtio_pci
 import ../pci/pci_bar
@@ -24,7 +25,6 @@ const
   DefaultWidth     = 1024'u32
   DefaultHeight    = 768'u32
   GpuResourceId    = 1'u32
-  PollLimit        = 1_000_000
   GpuQueuePages    = 3   # desc+avail+used + cmd/resp buffers
 
 type
@@ -76,6 +76,17 @@ proc gpuNotify() =
   else:
     virtqueueKick(gGpu.controlq)
 
+proc doReset(base: uint64) {.inline.} =
+  mmioWrite32(base, VirtioRegStatus, 0'u32)
+
+proc gpuGiveUp() =
+  ## The device did not answer in time. Reset it, so that it no longer touches our memory (the reply buffers are
+  ## on the callers' stacks), and refuse the display from here on, visibly.
+  if not gGpu.usePci: doReset(gGpu.mmioBase)
+  elif not commonReset(gGpuDev.common): klog(llError, "virtio-gpu: the device does not finish its reset")
+  gGpu.ready = false
+  klog(llError, "virtio-gpu: command timed out; device reset, the display is off until reboot")
+
 proc gpuSubmitCmd(cmd: pointer; cmdLen: uint32; resp: pointer; respLen: uint32): bool =
   ## Submit one control command and wait for its response. False on timeout.
   let vq = addr gGpu.controlq
@@ -91,13 +102,8 @@ proc gpuSubmitCmd(cmd: pointer; cmdLen: uint32; resp: pointer; respLen: uint32):
   vq.avail.idx = vq.avail.idx + 1
   vq.nextFree  = vq.nextFree + 2
   gpuNotify()
-  var spins = 0
-  # usedIdx is an acquire load; a plain `used.idx` read could be hoisted out of
-  # the loop, "completing" commands before the device wrote their response.
-  while vq.lastUsed == usedIdx(vq[]) and spins < PollLimit:
-    inc spins
-  if vq.lastUsed == usedIdx(vq[]):
-    klog(llError, "virtio-gpu: command timed out")
+  if not virtqueueWaitUsed(vq[]):
+    gpuGiveUp()
     return false
   discard virtqueuePop(vq[])
   {.emit: "asm volatile(\"\" ::: \"memory\");".}
@@ -204,9 +210,6 @@ proc gpuInitPci(): bool =
   true
 
 # ── Legacy MMIO init path ─────────────────────────────────────────────────────
-
-proc doReset(base: uint64) {.inline.} =
-  mmioWrite32(base, VirtioRegStatus, 0'u32)
 
 proc setStatusBit(base: uint64; bit: uint32) {.inline.} =
   mmioWrite32(base, VirtioRegStatus, mmioRead32(base, VirtioRegStatus) or bit)

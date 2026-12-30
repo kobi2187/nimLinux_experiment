@@ -1,7 +1,7 @@
 # BACKLOG.md — Dependency Tree of Tasks
 
-Source of truth is **taskwarrior** (`task list project:nimixos`). This file is the
-structured view — parents hold intent, leaves are executable. Layer tags encode
+This file is the source of truth for item status (taskwarrior is not installed here). `ROADMAP.md` is the overview: milestones,
+dependency graph, the next tasks. Parents hold intent, leaves are executable. Layer tags encode
 dependency order: layer0 must complete before layer1, etc.
 
 Tags: CLEAR = path obvious | FUZZY = outcome known, path uncertain | OPEN = undecidable yet | PARENT = not executable directly | SPAWN = own sub-project
@@ -48,25 +48,25 @@ L5 CLIENTS
 | S1 | per-task handle tables, rights, duplicate (narrow only), move, close-all (`ipc/handles/handle_table.nim`) | L1 | **DONE (library, host-tested; kernel integration TODO)** | — | property tests; no forged handle succeeds; lookup benchmark |
 | S2 | channel endpoint pairs, handle transfer, badges, peer-closed (`ipc/handles/channel.nim`) | L1 | **DONE (library, host-tested; kernel integration TODO)** | S1 | badge = sending handle's badge; transfer moves; no leaks |
 | S2k | kernel integration of S1+S2: syscalls over handles (41-46), spawn-time bootstrap grant, task-death release | L1 | **S2k-a DONE. S2k-b1 DONE: buffers ride in channel messages (move/lend/share) as typed foreign flights; lend and move proven from ring 3.** S2k-b2 (ONE handle table for every object kind) DEFERRED: it rewrites the frozen buffers store and its ring module, so it waits on the human's ring decision | S1 S2 | b2: buffer handles live in the generic table |
-| S3 | `spawn(launcher, path, args, grants[])`, launcher policy (manifest + system policy); remove ambient chanSend/topics/display race | L1 | **S3a DONE**: syscall 51 guarded by a process handle (`kernel/process/launcher.nim`: grants are moved, never widened, listed once, must be transferable; i-th arrives as bootstrap+i), pure `launch/manifest.nim` (`grant`/`allow` files, intersection, invalid file = nothing), the shell/launcher reads `NAME.mf` + `system.pol`. **S3b TODO**: remove the ambient calls (chanSend, event topics, first-present display), which needs the device ports (K3) and the dispatcher endpoint (K2) to exist as handles first; names other than `spawn` are reserved in the manifest and resolve as those objects appear | S2k | `spawn-authority` (forged/widened/duplicated/non-transferable/too many/no process handle all refused; child holds one end, cannot spawn), `spawn-no-manifest`, `test_manifest` |
-| S4 | block-on-wake, wake from IRQ, sub-tick timer (V2c) | L1 | **PARTIAL: `nimixWait` (syscall 47) blocks on up to 32 channel ends with a timeout; channel writes and peer-close wake it; a blocked task uses no CPU. TODO: wake from IRQ/device ports, a finer timer and an immediate reschedule (a woken task still runs at the next 10 ms tick)** | S2k | measured in `chan-handles`: 20-tick wait = 200 ms; woken by a write at 799 ms of an 8 s timeout |
+| S3 | `spawn(launcher, path, args, grants[])`, launcher policy (manifest + system policy); remove ambient chanSend/topics/display race | L1 | **S3a DONE**: syscall 51 guarded by a process handle (`kernel/process/launcher.nim`: grants are moved, never widened, listed once, must be transferable; i-th arrives as bootstrap+i), pure `launch/manifest.nim` (`grant`/`allow` files, intersection, invalid file = nothing), the shell/launcher reads `NAME.mf` + `system.pol`. **S3b TODO**: remove the ambient calls (chanSend and first-present display are gone; left: event topics, the file calls), which needs the device ports (K3) and the dispatcher endpoint (K2) to exist as handles first; names other than `spawn` are reserved in the manifest and resolve as those objects appear | S2k | `spawn-authority` (forged/widened/duplicated/non-transferable/too many/no process handle all refused; child holds one end, cannot spawn), `spawn-no-manifest`, `test_manifest` |
+| S4 | block-on-wake, wake from IRQ, sub-tick timer (V2c) | L1 | **DONE: `nimixWait` (syscall 47) blocks on up to 32 channel ends with a timeout; channel writes and peer-close wake it; a blocked task uses no CPU. Device ports wake too, and a woken task runs at once (2026-12-25, `hoptest`: 0 ticks). `nimixWaitUntil` (55) waits until a moment on the fine clock (`hoptest nap`)** | S2k | measured in `chan-handles`: 20-tick wait = 200 ms; woken by a write at 799 ms of an 8 s timeout |
 | S5 | buffers (arena, owned/sealed/move/lend, per-block rights) | L1 | **DONE** | — | `make test-devices` buffers-* |
 | S5b | batches over channels (`nimixChanWriteBatch/ReadBatch`, 48-49) + the kernel-call counter (50): a burst of up to 16 messages crosses in ONE call, so small frames need no buffer at all | L1 | **PARTIAL: batches and the counter DONE and measured from ring 3 (10 messages in, 12 out = 1 call each). The small-buffer lane is NOT built: at block granularity (2 MB) a small buffer cannot have its own owner; it needs the granule decision (S8). DECISION: retire the separate ring queue (`ipc/buffers/ring.nim`) now that a channel with batches is the session ring** | S2k | calls per burst = 1; command buffers stop costing 2 MB (needs S8) |
-| S6 | budgets follow ownership (buffers DONE; handles, channels, sessions not charged); death releases everything (tasks' buffers, display, input DONE; handle tables TODO) | L1 | PARTIAL | S1 | no resource outlives its owner (leak test) |
+| S6 | budgets follow ownership (buffers DONE; handles, channels, sessions not charged); death releases everything (all DONE 2026-12-24, `leaks`; left: charging handles and channels to their owner) | L1 | PARTIAL | S1 | no resource outlives its owner (leak test) |
 | S7 | syscall pointer-argument checks at the gate (V14), hostile-args program | L1 | **DONE (interim: shrinks as calls become handle operations)** | — | `abi-hostile` |
 | S8 | per-task address spaces: every ring-3 task runs on its OWN page tables (`mm/addr_space.nim`, `kernel/space/kspace.nim`); only its own region, the arena blocks it holds, and the read-only time page are user-accessible | L1 | **DONE (hardware domain, 2 MB granularity, identity layout)** | — | `isolation` (7 attacks killed, victim intact), `test_addr_space`; recreating the old shared tables makes the attackers read and corrupt the victim |
 | S8b | **4 KB granularity**: PT pages under the task's PD so buffers and stacks can be mapped page by page (small-buffer lane, guard pages, exact pointer checks); then the arena granule drops from 2 MB | L1 | **DONE (buffers)**: arena granule is 4 KB (bitmap, 32768 pages, `MaxBufs` 256), rights are per-task run lists, `mm/addr_space` splits a 2 MB step into a page table only where a buffer covers it in part and merges back when alike. Stacks/guard pages still 2 MB regions (next use of the same mechanism) | S8 | `isolation` attack 8 (neighbour owns the next page of the victim's block, killed reading it), `test_addr_space` model check of 3000 random page grants | **Stack guard page DONE 2026-11-17** (1 MB stack reserve per region, guard at its bottom).
 | S8c | **language domains** (Singularity style) for the SASOS model: tasks written in a checked safe subset of Nim share one space, isolated by the compiler, no root reload, syscalls as calls; foreign code (C, WASM) keeps hardware domains | L1 | PROPOSED (needs a safe-subset checker; see DECISIONS 2026-11-14 S8) | S8 | a task in the checked subset cannot form a pointer outside what it was given |
 | S9 | ring 3, user windows, crash reports, FPU safety, user faults kill the task | L1 | **DONE** | — | structured + device suites |
 | K1 | one contract per service; generated client side; validation | L2 | **DONE for the input and display ports** (human: Nim types are the contract, simple machinery, 2026-11-18): `ipc/ports/contract.nim` + `make gen-contract` write `libnimix/nimix_contract.h` and test vectors; stale files fail `test_contract`. More messages (spawn request, channels) can join later | — | `test_contract` (incl. a stale-file mutation), `test_input.c` / `test_display.c` over the vectors |
-| K2 | dispatcher Stage 2 | L2 | **DONE (K2a library, K2b launcher + ring-3 dispatcher; Stage 1 retired)**. Left for V2: the real file server through it, a C client header, a per-manifest urgency ceiling, session revoke | S1 S2 S3 K1 | `test_dispatch2` (model + mutations), QEMU `dispatcher` (hostile server and client) |
+| K2 | dispatcher Stage 2 | L2 | **DONE (K2a library, K2b launcher + ring-3 dispatcher; Stage 1 retired)**. Session revoke DONE (ROADMAP 13). Left: a per-manifest urgency ceiling | S1 S2 S3 K1 | `test_dispatch2` (model + mutations), QEMU `dispatcher` (hostile server and client) |
 | E1 | **event server**: events are channel messages, a subscription is a handle, programs `nimixWait` on it (block) or `nimixChanStatus` (poll); kernel wake sources (interrupts) are wait objects the server holds; ELF programs and servers use it like any client. Replaces the event-topic scaffold and the `input` topic | L2/L4 | TODO (the wait primitive S4a and channels exist) | S2k S4 K3 | a subscriber blocks until an event; a program without the subscription handle cannot see it |
 | K3 | device-port interface | L2 | **DONE for input** (human chose the typed port 2026-11-16): `ipc/ports` (typed ops/events, exclusive binding, direct + channel transports), `kernel/ports` (glue, syscalls 52-53, wait, launcher grant), the input device module behind it, consumers migrated, `input` topic and PS/2 topics gone. Display port (M1) and further devices follow the same pattern | S1 S2 S5b | `keyboard-isolation`, `test_ports`, `test_evdev_decode`, `test_no_ambient_input`, keys-*/mouse-* through the port |
 | M1 | display device module | L3 | **DONE (port, 2026-11-17)**: typed display port, handle-only ownership (D3 option A), syscalls 37-40 retired, `libnimix/nimix_display.h`; the screen-capture operation is NOT built (compositor-held, with V6) | K3 | `display-*` through the port, `display-isolation` (overlay attacker), `test_ports` display suite, `test_display.c` |
 | M2 | input device module | L3 | **DONE (port + decoder; virtio-input)**; PS/2 not routed (R3b TODO: scancode set 1 to evdev, then PS/2 keys reach the port) | K3 | `keyboard-isolation` |
-| M3-5 | block, net, sound modules | L3 | drivers DONE; ports TODO | K3 | per module |
+| M3-5 | block, net, sound modules | L3 | drivers DONE; block port DONE (`kernel/disk`, `grant disk`); net and sound ports TODO | K3 | per module |
 | V1 | render server (V6 slices V6-0..g) | L4 | TODO (proposal) | K2 K3 S4 S5b M1 M2 | pixel-equal windows, hostile client refused |
-| V2 | file server with lent buffers (+ directory scopes) | L4 | SCAFFOLD (ELF exists, calls kernel FS) | K2 K3 M3 | path escape fails |
+| V2 | file server with lent buffers (+ directory scopes) | L4 | **DONE** (`servers/files`, QEMU `files`). Left: start it at boot; real dates on files | K2 K3 M3 | path escape fails |
 | V3 | console server + terminal client | L4 | SCAFFOLD (kernel console/shell) | V1 M2 | typing in a window runs shell commands |
 | V4, V5 | audio server, network stack server | L4 | TODO | K3 M5 / M4 | per server |
 | C1 | SDKs: libnimix, raylib bridge (direct + remote host-tested), `PLATFORM_NIMIX` | L5 | libnimix/PLATFORM_NIMIX SCAFFOLD (direct kernel calls); bridge DONE (host) | K1 | apps unchanged when calls become contracts |
@@ -79,9 +79,28 @@ tsc clock + time page; keymap; term/vt, gfx, fonts; display checks and modes; sy
 dispatcher logic (priority queue, QoS policy, strict wire decode); picolibc build; libnimix; the raylib
 bridge (direct and remote); the pointer and keymap helpers; the handle table and channel library (S1, S2).
 
+### Known bugs
+- FIXED 2026-12-24: a program could write its own manifest and `system.pol` (stopgap `fs/protected_names.nim`; QEMU `self-grant`). Still open
+  until V2: every ring-3 program can read every file and write every ordinary one.
+- FIXED 2026-12-24: one virtio-blk timeout broke the disk until reboot (5 s deadline, then a device reset; QEMU `slow-disk`). Left: a
+  stuck disk is waited for by spinning.
+- FIXED 2026-12-24: a killed program's handles, channels and buffers were never released, and the next program in its slot would have
+  inherited them (`abiProcKillPid` killed before cleaning up; QEMU `leaks`).
+- FIXED 2026-12-24: closing a channel end with `hsClose` leaked the channel (failed starts, `dispatchtest`). Kernel code uses `chClose`.
+- FIXED 2026-12-24: the `khGrant: first handle is not the bootstrap value` warning was a false alarm on every later grant.
+- FIXED 2026-12-25 (ROADMAP 8): any program could kill any other. The call is gone; `kill <pid>` is a shell command.
+- FIXED 2026-12-25: a running program could take all 64 channels. A program may now create one more only while it would own no more than stay free (test `channel-hog`).
+
+- FIXED 2026-12-24: a ghost interrupt on line 15 blocked every device interrupt until reboot; virtio-gpu read answers one behind after a
+  timeout; screen and serial output could differ (DECISIONS 2026-12-24).
+- FIXED 2026-12-25: virtio-snd had the same bug. It waits 5 s, then resets the device and refuses sound until reboot. Tried by hand (a kernel that does not tell the device about its commands), no automatic test.
+  virtio-net has no such loop.
+- OPEN: the GPU's timeout path is untested; the display stays off until reboot instead of being set up again.
+
 ### Counts
-Done as designed (structure): S1 S2 (libraries) S5 S7 S9. Scaffold to replace: 10 items (ARCHITECTURE §0).
-Left: S2k S3 S4 S5b S6 S8 K1 K2 K3 M ports V1-V5 C2-C5.
+Counted from the table above: use its status column; the old hand-kept count was stale and is gone.
+
+**The sections below are the pre-November backlog, kept for detail. Many items are done or replaced; the table above and `ROADMAP.md` win.**
 
 ---
 
@@ -242,7 +261,7 @@ draw_protocol.md (PROPOSED, awaiting agreement); survey docs/surveys/rui2.md.
 | V7d | CLEAR | RUI2 for WASM (`--mm:orc`), text via `text_*` host imports | host test decodes the WASM build's command stream | V7b V8 |
 | V8 | CLEAR | **userspace WASM host (ELF)**: move wasm3 out of the kernel; per-app host process granting host imports (buffers/rings, and the native text helper: Pixie `text_*`); ORC, larger linear memory | counter example runs in the ELF host; a text import measures at native speed (host test) | buffers B8 |
 | V9 | CLEAR | **benchmark**: same RUI screen in-process (RUI + raylib/rlsw, ELF) vs server path (WASM → commands → server) | report: frame time, key-to-pixel, commands/frame, kernel calls/frame; CI gates the counts | V6 V7 V8 |
-| V10 | CLEAR | audio: thread-free miniaudio backend → virtio-snd via session ring (audio server) | 440 Hz test tone through the ring (existing wav check) | buffers rings |
+| V10 | **DONE in part** 2026-12-25 | audio server: mixes several programs, `servers/audio`. Left: a C client and raylib's thread-free miniaudio backend on top of it | 440 Hz test tone through raylib | - |
 | V12 | PARKED | AOT for app code (wasm2c, RLBox-style isolation) | only if V9 shows the interpreter alone misses the app budget | V9 |
 | V13 | PARKED | GPU acceleration: rlgl → virgl backend in the render server (VISION Q7) | server frame time within budget on a GPU host; rlsw output still the test reference | V6 V9 + VISION Q7 signal |
 | V11 | CLEAR | upstream to rui2: **text-backend seam (Pango, Pixie)**; SDF/backdrop backend hook; `{.cursor.}` parent or ORC note; optional rui_scripting / rui_shaped | PRs to kobi2187/rui2; RUI desktop runs on the Pixie backend | V7 + **stabilized** (human, 2026-11-03: push only after we stabilize; until then `patches/rui2/`) |
@@ -258,7 +277,7 @@ map). Order follows dependencies and the vertical slice.
 | R1 | CLEAR | wasm3 → per-app userspace ELF WASM host (= slice V8) | WASM apps run with no wasm3 code in the kernel image | V8 |
 | R2 | CLEAR | virtio-gpu + display → render server (= slice V6) | no gpu driver in the kernel image; screendump tests pass | R0, V6 |
 | R3 | CLEAR | virtio-input + PS/2 → input_server | keys reach apps via input_server; kernel has no input driver | R0 |
-| R4 | CLEAR | virtio-snd → audio server (= slice V10) | wav test passes via the server | R0, V10 |
+| R4 | **DONE** 2026-12-25 | virtio-snd → audio server; the driver itself stays in the kernel behind the sound port (R0) | test `audio-server` | V10 |
 | R5 | CLEAR | fb console/VT → console server; kernel keeps a serial (+ minimal panic) console | shell output on screen via the console server | R2 |
 | R6 | CLEAR | shell → `shell.elf` (+ a spawn syscall) | the QEMU suite drives the userspace shell | R5 |
 | R7 | CLEAR | virtio-blk + VFS/FatFs → blk + fs servers | `cat` through fs_server with no FS code in the kernel | R0, buffers B10 |

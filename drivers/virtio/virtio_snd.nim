@@ -2,12 +2,14 @@
 ## Virtio-sound driver (virtio spec 5.14).
 ##
 ## Exposes a single PCM output stream (stream 0) at 44100 Hz, stereo, S16LE.
-## Caller fills a buffer and calls virtioSndPlay() to enqueue it for playback.
+## virtioSndPlay() copies a block of samples into the driver's own memory and enqueues it: the device never reads a
+## caller's memory, which may be freed or refilled while the sound still plays.
 ##
 ## Init order: PCI only (QEMU virtio-sound is always PCI).
 
 import virtio_regs
 import virtqueue
+import virtio_wait
 import virtio_pci
 import std/volatile
 import ../pci/pci_bar
@@ -36,6 +38,9 @@ const
   SndRStart        = 0x0104'u32
   SndRStop         = 0x0105'u32
   SndPeriodBytes*  = 4096'u32
+  SndSampleRate*   = 44100'u32
+  SndChannels*     = 2
+  SndSampleBytes*  = 2
 
   SndSOk           = 0x8000'u32
   SndSBadMsg       = 0x8001'u32
@@ -83,6 +88,7 @@ type
     ctlCmd:    array[64, byte]
     ctlResp:   SndCtlResp
     txSlots:   array[MaxTxReqs, SndTxSlot]
+    pcm:       array[MaxTxReqs, array[int(SndPeriodBytes), byte]]   ## the samples of each request in flight
 
   SndPciDev = object
     found*:      bool
@@ -121,6 +127,14 @@ proc sndMapCap(loc: VirtioCapLoc): uint64 =
 proc sndNotify(queueIdx: uint16) =
   commonKick(gSndDev.common, gSndDev.notifyBase, gSndDev.notifyMult, queueIdx)
 
+proc sndGiveUp(why: cstring) =
+  ## Reset the device, so that it no longer touches our memory, and refuse sound from here on, visibly.
+  klog(llError, why)
+  if not commonReset(gSndDev.common): klog(llError, "virtio-snd: the device does not finish its reset")
+  gSnd.ready = false
+  gSnd.completed = gSnd.submitted            # nothing is in flight in a reset device
+  klog(llError, "virtio-snd: device reset, sound is off until reboot")
+
 # ── Control command helper ────────────────────────────────────────────────────
 
 proc sndCtlCmd(cmd: pointer; cmdLen: uint32): uint32 =
@@ -143,12 +157,8 @@ proc sndCtlCmd(cmd: pointer; cmdLen: uint32): uint32 =
   vq.avail.idx = vq.avail.idx + 1
   vq.nextFree  = vq.nextFree + 2
   sndNotify(SndQCtl)
-  var spins = 0
-  # usedIdx is an acquire load: a plain read could be hoisted out of the loop.
-  while vq.lastUsed == usedIdx(vq[]) and spins < 10_000_000:
-    inc spins
-  if vq.lastUsed == usedIdx(vq[]):
-    klog(llError, "virtio-snd: control request timed out")
+  if not virtqueueWaitUsed(vq[]):
+    sndGiveUp("virtio-snd: control request timed out")
     return 0xFFFFFFFF'u32
   discard virtqueuePop(vq[])
   {.emit: "asm volatile(\"\" ::: \"memory\");".}
@@ -264,9 +274,10 @@ proc virtioSndTxFull*(): bool {.inline.} =
 proc virtioSndPlay*(pcmData: pointer; byteLen: uint32): bool =
   ## Enqueue one PCM buffer for playback on stream 0. Non-blocking.
   ## The device plays whole periods (SndPeriodBytes): a trailing partial period
-  ## is held until more data arrives, so pad the end of a sound with silence.
+  ## is held until more data arrives, so pad the end of a sound with silence. At most one period per call.
   ## Returns false if the device isn't ready OR the tx ring is full (caller must
-  ## drain via virtioSndTxDrain and retry). pcmData must be DMA-accessible.
+  ## drain via virtioSndTxDrain and retry). The samples are copied before it returns.
+  assert byteLen > 0 and byteLen <= SndPeriodBytes, "virtioSndPlay: not between one byte and one period"
   if not gSnd.ready: return false
   discard virtioSndTxDrain()          # opportunistically reclaim before checking
   if virtioSndTxFull(): return false  # backpressure: ring saturated
@@ -276,11 +287,12 @@ proc virtioSndPlay*(pcmData: pointer; byteLen: uint32): bool =
   let r    = int(gSnd.submitted mod uint64(MaxTxReqs))
   let d0   = uint16(r * TxDescsPerReq)
   let slot = addr gSnd.dma.txSlots[r]
+  copyMem(addr gSnd.dma.pcm[r][0], pcmData, int(byteLen))
   slot.streamId = 0
   slot.status   = TxStatusPending
   vq.desc[d0]     = VirtqDesc(bufAddr: translatePhys(addr slot.streamId), len: 4,
                               flags: VirtqDescFNext, next: d0 + 1)
-  vq.desc[d0 + 1] = VirtqDesc(bufAddr: translatePhys(pcmData), len: byteLen,
+  vq.desc[d0 + 1] = VirtqDesc(bufAddr: translatePhys(addr gSnd.dma.pcm[r][0]), len: byteLen,
                               flags: VirtqDescFNext, next: d0 + 2)
   vq.desc[d0 + 2] = VirtqDesc(bufAddr: translatePhys(addr slot.status), len: 8,
                               flags: VirtqDescFWrite, next: 0)
@@ -298,8 +310,11 @@ proc virtioSndFinish*(): bool =
   ## re-arm the stream for the next sound. STOP→RELEASE→PREPARE→START is the
   ## spec's (5.14.6.6) stream state cycle.
   if not gSnd.ready: return false
-  result = sndStreamCmd(SndRStop, "virtio-snd: STOP failed") and
-           sndStreamCmd(SndRRelease, "virtio-snd: RELEASE failed") and
-           sndStreamCmd(SndRPrepare, "virtio-snd: PREPARE failed") and
+  if not (sndStreamCmd(SndRStop, "virtio-snd: STOP failed") and
+          sndStreamCmd(SndRRelease, "virtio-snd: RELEASE failed")): return false
+  discard virtioSndTxDrain()                  # the count is read just below
+  if virtioSndInFlight() > 0:                 # RELEASE must hand back every request first (5.14.6.6.5)
+    sndGiveUp("virtio-snd: RELEASE left requests in the device")
+    return false
+  result = sndStreamCmd(SndRPrepare, "virtio-snd: PREPARE failed") and
            sndStreamCmd(SndRStart, "virtio-snd: START failed")
-  discard virtioSndTxDrain()

@@ -316,6 +316,14 @@ proc hsFreeSlots*(s: HandleSpace; t: TaskId): int =
 
 type DestroyCb* = proc(kind: ObjKind; payload: int32) {.nimcall.}
 
+proc hsHolderOf*(s: HandleSpace; kind: ObjKind; payload: int32): TaskId =
+  ## Some task that holds a handle to this object, or -1.
+  for t in 0 ..< HsMaxTasks:
+    if s.tasks[t].used == 0: continue
+    for e in s.tasks[t].entries:
+      if e.obj >= 0 and s.objs[e.obj].kind == kind and s.objs[e.obj].payload == payload: return t
+  -1
+
 proc hsCloseAll*(s: var HandleSpace; t: TaskId; cb: DestroyCb = nil) =
   ## The task died: close every handle it holds. Every object that loses its last reference is
   ## reported through `cb`. (Objects whose destruction releases further handles are the caller's

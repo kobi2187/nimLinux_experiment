@@ -1,0 +1,2 @@
+# soundtest: holds the speaker (tests/qemu_devices.py)
+grant sound

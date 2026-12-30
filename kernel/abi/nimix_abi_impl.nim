@@ -7,10 +7,10 @@
 import ../../core/serial
 import ../../core/log
 import ../../core/ptr_helpers
-import ../../ipc/server_chan
 import ../../kernel/event_server
 import ../../kernel/traits/event
 import ../../kernel/process_table
+import ../../kernel/task_switch
 import ../../mm/sip_heap
 import ../../mm/region_allocator
 import ../../mm/user_window
@@ -18,7 +18,6 @@ import task_cleanup
 import ../../arch/x86_64/cpu_primitives
 import ../../drivers/pit
 import ../../drivers/rtc
-import ../../drivers/virtio/virtio_snd
 import ../../kernel/cap/capability as cap
 import nimix_abi_proc
 import nimix_abi_fs
@@ -31,15 +30,6 @@ export nimix_abi_sysinfo
 # ── Scheduler helpers (needed before I/O procs that call them) ────────────────
 
 proc currentSlot(): int {.inline.} = procTable.current
-
-proc waitForTick() =
-  ## Give the CPU away until the next PIT tick. Syscalls enter with IF=0
-  ## (SFMASK), so a plain spin can never be preempted; enable interrupts, halt,
-  ## and let pitIrqHandler perform the switch — the one switch path that saves
-  ## and restores a full context. Masked again before returning to sysretq.
-  sti()
-  hlt()
-  cli()
 
 proc releaseCurrentTask() =
   ## Release everything the current task owns (region, channels, events).
@@ -58,8 +48,7 @@ proc abiExit*(code: int) {.nimcall, noreturn.} =
   klogInt(llInfo, "app exit code: ", int64(code))
   releaseCurrentTask()
   discard procKill(currentSlot())
-  # The dead task is out of every ring; the next tick switches away for good.
-  while true: waitForTick()
+  endForGood()
 
 # ── Faults in user tasks ──────────────────────────────────────────────────────
 # Installed as kern/interrupts.userFaultKill/userStackBounds by initSyscallGate.
@@ -78,7 +67,7 @@ proc abiKillFaultingTask*() {.nimcall.} =
   defaultSerial.putString(") — system continues (symbolize: tools/symbolize.py --app) ===\n")
   releaseCurrentTask()
   discard procKill(currentSlot())
-  while true: waitForTick()
+  endForGood()
 
 proc abiCurrentTaskBounds*(): tuple[lo, hi: uint64] {.nimcall.} =
   ## The faulting task's own region: the only memory its frames may live in.
@@ -86,75 +75,6 @@ proc abiCurrentTaskBounds*(): tuple[lo, hi: uint64] {.nimcall.} =
   if slot < 0: return (0'u64, 0'u64)
   let base = regionBase(RegionHandle(slot))
   (base, base + RegionSize)
-
-# ── IPC: named channel ────────────────────────────────────────────────────────
-
-proc abiChanSend*(name: cstring; data: pointer; dataLen: int): int {.nimcall.} =
-  ## Post a message to the named ServerChan.
-  ## Returns: 0=ok, -1=channel not found, -2=buffer full, -3=msg too large.
-  let ch = serverChanFind(name)
-  if ch == nil: return -1
-  if dataLen > ServerMsgMaxLen: return -3
-  var msg: ServerMsg
-  msg.len = uint16(dataLen)
-  copyBytes(addr msg.data[0], data, dataLen)
-  if not serverChanPost(ch[], msg): return -2
-  0
-
-proc recvInto(ch: ptr ServerChan; buf: pointer; bufLen: int): int =
-  ## Dequeue one message into buf. Bytes written, or -1 if empty.
-  var m = serverChanRecv(ch[])
-  if not m.hasValue: return -1
-  dropFlights(m.value)                      # plain receive takes no buffer handles
-  copyBytesMin(buf, bufLen, addr m.value.data[0], int(m.value.len))
-
-proc abiChanRecv*(name: cstring; buf: pointer; bufLen: int): int {.nimcall.} =
-  ## Dequeue one message from the named ServerChan into buf.
-  ## Returns bytes written, -1 if empty/not found, -3 if the channel is
-  ## server-owned (only its receive capability may drain it: abiCapRecv).
-  let ch = serverChanFind(name)
-  if ch == nil: return -1
-  if ch.recvCap != 0: return -3
-  recvInto(ch, buf, bufLen)
-
-proc abiChanCreate*(name: cstring): uint64 {.nimcall.} =
-  ## Create a named channel owned by the calling server. Returns its receive
-  ## capability (capIpc), or 0 if the name is taken or no slot/cap is free.
-  ## Senders keep addressing it by name; only the token holder can receive.
-  if name == nil: return 0
-  let pid = procTable.tasks[procTable.current].pid
-  let tok = cap.capGrant(pid, capIpc)
-  if tok.isNull: return 0
-  if serverChanAllocOwned(name, uint64(tok)) == nil:
-    cap.capRevoke(tok)
-    return 0
-  uint64(tok)
-
-proc abiCapRecv*(tok: uint64; buf: pointer; bufLen: int): int {.nimcall.} =
-  ## Receive on the channel bound to `tok`. Bytes written, -1 if empty,
-  ## -3 if the token is invalid/revoked or bound to no channel.
-  if not cap.capCheck(CapToken(tok), capIpc): return -3
-  let ch = serverChanFindByCap(tok)
-  if ch == nil: return -3
-  recvInto(ch, buf, bufLen)
-
-proc abiChanCall*(server: cstring; data: pointer; dataLen: int;
-                  replyBuf: pointer; replyBufLen: int): int {.nimcall.} =
-  ## Synchronous IPC: send to server, spin-poll reply channel.
-  let sendResult = abiChanSend(server, data, dataLen)
-  if sendResult < 0: return sendResult
-  var attempts = 0
-  const MaxAttempts = 1_000_000
-  while attempts < MaxAttempts:
-    let n = abiChanRecv(server, replyBuf, replyBufLen)
-    if n >= 0: return n
-    inc attempts
-  -1  # timeout
-
-proc abiCapSend*(name: cstring; tok: uint64; data: pointer; dataLen: int): int {.nimcall.} =
-  ## Capability-gated chanSend. Returns -3 if token is invalid or lacks capIpc.
-  if not cap.capCheck(CapToken(tok), capIpc): return -3
-  abiChanSend(name, data, dataLen)
 
 # ── IPC: event pub/sub ────────────────────────────────────────────────────────
 
@@ -176,45 +96,17 @@ proc abiEventPoll*(token: uint32; buf: pointer; bufLen: int): int {.nimcall.} =
 # ── Scheduler ─────────────────────────────────────────────────────────────────
 
 proc abiYield*() {.nimcall.} =
-  ## Yield the rest of this quantum (round-robin picks the next ready task).
+  ## Let others run until the next tick.
   waitForTick()
-
-# ── Audio ─────────────────────────────────────────────────────────────────────
-
-proc abiSndPlay*(pcm: pointer; byteLen: int): int {.nimcall.} =
-  ## Submit a PCM buffer to virtio-snd. virtioSndPlay translates the pointer to a
-  ## physical address internally, so we forward the region pointer as-is.
-  ## Distinguish device-not-ready (-1) from ring-full backpressure (-2) so the
-  ## streaming caller knows to drain and retry rather than give up.
-  if pcm == nil or byteLen <= 0: return -1
-  if virtioSndPlay(pcm, uint32(byteLen)): return 0
-  if virtioSndTxFull(): -2 else: -1
-
-proc abiSndDrain*(): int {.nimcall.} =
-  ## Reclaim completed tx buffers; return in-flight count (0 = ring idle).
-  discard virtioSndTxDrain()
-  int(virtioSndInFlight())
 
 # ── Timing ────────────────────────────────────────────────────────────────────
 
-proc abiGrantRegion*(slot: int; right: uint32): uint64 {.nimcall.} =
-  ## Mint a memory cap for the current task — only on its own region or one
-  ## it holds capMemGrant for (0 otherwise). Rights outside the enum: 0.
-  let t = addr procTable.tasks[procTable.current]
-  let pid = t.pid
-  if right > uint32(high(cap.CapRight)) or
-     not cap.capMayGrantRegion(pid, int(t.regionSlot), slot): return 0
-  let capRight = cap.CapRight(right)
-  let tok = cap.capGrantRegion(slot, pid, capRight)
-  uint64(tok)
-
 proc abiSleep*(ticks: uint64) {.nimcall.} =
-  ## Cooperative sleep: spin-wait until ticks have elapsed.
+  ## Sleep until `ticks` ticks have passed.
   let target = pitTicks() + ticks
   let me = int(procTable.current)
   procSleepUntil(me, target)
-  while procTable.tasks[me].state == ptsBlocked:
-    waitForTick()
+  blockUntilWoken(me)
 
 # ── RTC / wall clock ──────────────────────────────────────────────────────────
 
